@@ -190,6 +190,8 @@ pub struct SavedWindow {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network_monitor: Option<bool>,
     pub layout: Layout,
     pub theme: Theme,
     pub search: Search,

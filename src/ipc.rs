@@ -62,6 +62,10 @@ pub enum Command {
     SearchStyle {
         style: SearchStyle,
     },
+    #[cfg(feature = "network-monitor")]
+    NetworkMonitor {
+        enabled: bool,
+    },
     CheckUpdates,
     AutoUpdates {
         enabled: bool,

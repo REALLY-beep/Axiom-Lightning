@@ -42,6 +42,11 @@
     <button data-icon="plus" data-cmd="new_tab" aria-label="Новая вкладка" title="Новая вкладка (Ctrl+T)"><span>Новая вкладка</span></button>
   </nav>
   <div class="windows" data-drag>
+    <button id="netMonitor" data-section="plugins" aria-label="Скорость сети ↓ — ↑ —"
+            title="Скорость сети · Открыть настройки плагинов" hidden>
+      <span id="netDown">—</span>
+      <span id="netUp">—</span>
+    </button>
     <button data-icon="minus" data-cmd="minimize" aria-label="Свернуть"></button>
     <button data-icon="square" data-cmd="maximize" aria-label="Развернуть"></button>
     <button data-icon="x" data-cmd="close_window" aria-label="Закрыть окно"></button>
@@ -144,6 +149,11 @@
         </div>
       </section>
       <section id="plugins" hidden>
+        <section id="preinstalled" aria-labelledby="preinstalledTitle" hidden>
+          <h3 id="preinstalledTitle">Предустановленные</h3>
+          <label><input type="checkbox" id="networkToggle" aria-describedby="networkHint">Скорость сети</label>
+          <p id="networkHint">Показывает HTTP(S)-трафик вкладок этого профиля. Приём измеряется по полученным данным. Отправка оценивается по размеру тела запроса в начале передачи.</p>
+        </section>
         <div class="install">
           <div><h3>Локальные плагины</h3><small>Файл JSON до 16 КиБ</small></div>
           <button id="install" class="primary" data-icon="plus">Установить из файла</button>

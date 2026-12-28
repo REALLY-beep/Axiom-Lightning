@@ -427,6 +427,38 @@ function pluginRow(p) {
   return row;
 }
 
+const netMonitor = $('#netMonitor'), netDown = $('#netDown'), netUp = $('#netUp');
+const networkToggle = $('#networkToggle');
+const rateUnits = ['Б/с', 'КБ/с', 'МБ/с', 'ГБ/с', 'ТБ/с', 'ПБ/с', 'ЭБ/с'];
+const rateNumber = new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 1, useGrouping: false});
+function formatRate(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes > 0 && bytes < 1) return '<1 Б/с';
+  // Promote rounded values at the unit boundary so the readout never jumps to four digits.
+  let unit = 0;
+  while (bytes >= 999.5 && unit < rateUnits.length - 1) {
+    bytes /= 1000;
+    unit++;
+  }
+  return rateNumber.format(bytes >= 100 ? Math.round(bytes) : bytes) + ' ' + rateUnits[unit];
+}
+function renderRates({down, up}) {
+  const received = formatRate(down), sent = formatRate(up);
+  if (netDown.textContent === received && netUp.textContent === sent) return;
+  netDown.textContent = received;
+  netUp.textContent = sent;
+  netMonitor.ariaLabel = 'Скорость сети ↓ ' + received + ' ↑ ' + sent;
+}
+function renderNetworkMonitor(previous) {
+  const enabled = state.networkMonitor;
+  networkToggle.checked = enabled === true;
+  if (enabled === previous) return;
+  $('#preinstalled').hidden = typeof enabled !== 'boolean';
+  netMonitor.hidden = enabled !== true;
+  renderRates({down: null, up: null});
+}
+networkToggle.onchange = () => send('network_monitor', {enabled: networkToggle.checked});
+
 function renderPlugins(previous) {
   if (JSON.stringify(previous.map(identity)) !== JSON.stringify(state.plugins.map(identity))) {
     const list = $('#list');
@@ -439,7 +471,7 @@ function renderPlugins(previous) {
       notice('Список плагинов изменился. Проверьте выбранный плагин ещё раз.');
     }
   }
-  if (!state.plugins.length) $('#list').textContent = 'Плагины не установлены';
+  if (!state.plugins.length) $('#list').textContent = 'Локальные плагины не установлены';
   const bar = $('#extensions');
   const buttons = state.plugins.filter(p => p.loaded).flatMap(p => p.buttons.map(b => ({...b, id:p.id})));
   buttons.forEach(({id, label, badge, command}, index) => {
@@ -462,6 +494,7 @@ function update(next) {
   const switched = old.active !== state.active || old.layout !== state.layout;
   root.dataset.layout = state.layout;
   root.dataset.theme = state.theme;
+  renderNetworkMonitor(old.networkMonitor);
   if (old.search?.engine !== state.search.engine || old.search?.style !== state.search.style) {
     renderSearch(state.search);
   }
@@ -511,6 +544,7 @@ function renderUpdates(info) {
 window.lightning = {
   receive(message) {
     if (message.type === 'state') update(message);
+    else if (message.type === 'network' && state.networkMonitor === true) renderRates(message);
     else if (message.type === 'updates') renderUpdates(message);
     else if (message.type === 'notice') notice(message.text);
     else if (message.type === 'dismiss_popup') closePanels();

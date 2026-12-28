@@ -98,6 +98,9 @@
 * { box-sizing: border-box }
 [hidden] { display: none !important }
 body {
+  --monitor-width: 176px;
+  --monitor-gap: 10px;
+  --monitor-slot: 0px;
   margin: 0;
   height: 100dvh;
   display: grid;
@@ -167,6 +170,39 @@ h3 { font-size: 15px; font-weight: 600 }
 .windows .icon { width: 16px; height: 16px }
 .windows button:last-child:hover { background: #c42b1c; color: white }
 
+/* Reserve a fixed slot so a new sample never moves tabs, menus or window controls. */
+body:has(#netMonitor:not([hidden])) { --monitor-slot: calc(var(--monitor-width) + var(--monitor-gap)) }
+#netMonitor {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0;
+  width: var(--monitor-width);
+  height: 29px;
+  margin-right: var(--monitor-gap);
+  padding: 0;
+  border: 1px solid var(--address-border);
+  border-radius: 7px;
+  background: var(--key);
+  box-shadow: var(--address-shadow);
+  font: 600 12px/1 'Segoe UI', sans-serif;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+#netMonitor:hover { background: var(--key-hover) }
+#netMonitor:active { box-shadow: var(--key-pressed) }
+#netMonitor span { display: flex; justify-content: center; align-items: center; gap: 5px }
+#netDown::before, #netUp::before { color: var(--accent); font: bold 14px/18px 'Segoe UI', sans-serif }
+#netDown::before { content: '↓' }
+#netUp::before { content: '↑' }
+#netUp { border-left: 1px solid var(--stroke) }
+@media (max-width: 970px) {
+  body { --monitor-width: 84px; --monitor-gap: 7px }
+  #netMonitor { grid-template-columns: 1fr; height: 36px; padding: 1px 0; font-size: 11px }
+  #netMonitor span { justify-content: space-between; padding-inline: 7px }
+  #netMonitor span::before { font-size: 13px; line-height: 16px }
+  #netUp { border-left: 0 }
+}
+
 #strip { grid-area: strip; gap: 4px }
 #tabs { height: 100%; overflow: auto hidden; scrollbar-width: none }
 #strip > button span { display: none }
@@ -210,6 +246,7 @@ header > button[data-cmd]:enabled:active { transform: translateY(1px); box-shado
 #addressEngine { margin-left: -7px }
 #addressEngine .logo { width: 16px; height: 16px }
 #address { flex: 1 }
+#address:placeholder-shown { text-overflow: ellipsis }
 #message { flex: none; max-width: min(42%, 320px); padding-left: 8px; border-left: 2px solid var(--accent); font-size: 12px }
 @container toolbar (max-width: 690px) {
   #omnibox:has(#message:not([hidden])) { flex-wrap: wrap; height: 40px; gap: 0 6px; padding-inline: 6px }
@@ -345,7 +382,7 @@ header > button[data-cmd]:enabled:active { transform: translateY(1px); box-shado
 dialog { color: var(--text); background: var(--panel); padding: 0; border: 1px solid var(--stroke); border-radius: 10px; box-shadow: 0 20px 56px var(--dialog-shadow) }
 dialog::backdrop { background: var(--backdrop) }
 #menu { margin: 0; left: auto; right: 10px; top: 86px; width: 250px; padding: 6px }
-[data-layout=rail] #menu { top: 44px; right: 148px }
+[data-layout=rail] #menu { top: 44px; right: calc(148px + var(--monitor-slot)) }
 #menu::backdrop, #engines::backdrop { background: transparent }
 #engines { margin: 0; inset: auto; width: 220px; padding: 5px; max-height: calc(100vh - 12px) }
 #engines button { width: 100%; justify-content: flex-start; height: 36px; padding-inline: 11px; gap: 12px }
@@ -388,7 +425,11 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 5px }
 #updates p { color: var(--muted); margin: 10px 0 18px; line-height: 1.55 }
 #updates #updateStatus { color: var(--text) }
 #updates label { display:flex; align-items:center; gap:12px; padding-top:22px; border-top:1px solid var(--line) }
-#autoUpdates { width:17px; height:17px; accent-color:var(--accent); margin:0 }
+#preinstalled { padding-bottom: 20px; margin-bottom: 20px; border-bottom: 1px solid var(--line) }
+#preinstalled label { display: flex; align-items: center; gap: 12px; margin-top: 12px; width: fit-content; cursor: pointer }
+#networkHint { color: var(--muted); margin: 6px 0 0 29px; line-height: 1.5 }
+#autoUpdates, #networkToggle { width:17px; height:17px; accent-color:var(--accent); margin:0 }
+#networkToggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
 #menuButton { position:relative }
 #menuButton.available::after { content:""; position:absolute; top:3px; right:3px; width:7px; height:7px; background:var(--accent); border-radius:50% }
 #menu #updateLink { color:var(--accent) }
@@ -437,7 +478,7 @@ article .actions button:last-child { margin-left: auto }
   #extensions span { display: none }
   [data-layout=rail] body { grid-template-columns: 150px minmax(0, 1fr) auto }
   .windows button { width: 38px }
-  [data-layout=rail] #menu { right: 129px }
+  [data-layout=rail] #menu { right: calc(129px + var(--monitor-slot)) }
 }
 @media (max-width: 800px) {
   .windows { padding-left: 18px }
@@ -447,6 +488,15 @@ article .actions button:last-child { margin-left: auto }
   #omnibox { margin-inline: 2px }
   #extensions { max-width: 23% }
   #extensions button { gap: 3px; padding: 0 4px }
+}
+@media (max-width: 740px) {
+  /* Keep the full tab rail while letting the address bar use the space next to the logo. */
+  [data-layout=rail] body:has(#netMonitor:not([hidden])) {
+    grid-template-columns: 53px 97px minmax(0, 1fr) auto;
+    grid-template-areas: "brand tools tools windows" "strip strip page page";
+  }
+  [data-layout=rail] body:has(#netMonitor:not([hidden])) .brand { padding-inline: 14px }
+  [data-layout=rail] body:has(#netMonitor:not([hidden])) .brand span { display: none }
 }
 @container page (max-width: 510px) {
   #settings nav button { font-size: 12px; padding-inline: 6px }

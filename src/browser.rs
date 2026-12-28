@@ -25,6 +25,8 @@ struct Tab {
     title: String,
     preferences: Option<Section>,
     loading: bool,
+    #[cfg(feature = "network-monitor")]
+    traffic: Option<crate::traffic::Subscription>,
     view: Option<WebView>,
 }
 
@@ -36,6 +38,8 @@ impl Tab {
             title: saved.title,
             preferences: saved.preferences,
             loading: false,
+            #[cfg(feature = "network-monitor")]
+            traffic: None,
             view: None,
         }
     }
@@ -111,7 +115,7 @@ impl Win {
         })
     }
 
-    fn open(&mut self, index: usize, engine: &mut Engine) -> Result<()> {
+    fn open(&mut self, index: usize, engine: &mut Engine, _plugins: &Registry) -> Result<()> {
         let tab = &mut self.tabs[index];
         if !tab.sleeping() {
             return Ok(());
@@ -119,7 +123,16 @@ impl Win {
         ensure!(security::valid_url(&tab.url), "Недопустимый адрес");
         let page = view::page(&self.window, &mut engine.ctx, &engine.proxy, tab.id)
             .context("Не удалось создать вкладку. Проверьте версию WebView2 Runtime.")?;
+        #[cfg(feature = "network-monitor")]
+        let traffic = _plugins
+            .network
+            .as_ref()
+            .and_then(|m| crate::traffic::Subscription::attach(&page, m.counters.clone()).ok());
         page.load_url(&tab.url)?;
+        #[cfg(feature = "network-monitor")]
+        {
+            tab.traffic = traffic;
+        }
         tab.loading = true;
         tab.view = Some(page);
         Ok(())
@@ -220,7 +233,7 @@ impl Win {
         self.send(json!({
             "type":"state","tabs":tabs,"active":active.id,
             "layout":layout,"theme":theme,"search":search,"maximized":self.window.is_maximized(),
-            "plugins":plugins.views(tabs.len())
+            "plugins":plugins.views(tabs.len()),"networkMonitor":plugins.network_enabled()
         }));
     }
 }
@@ -238,6 +251,8 @@ pub struct Browser {
     theme: Theme,
     search: Search,
     plugins: Registry,
+    #[cfg(not(feature = "network-monitor"))]
+    saved_monitor: Option<bool>,
 }
 
 impl Browser {
@@ -259,7 +274,13 @@ impl Browser {
             theme: session.theme,
             search: session.search,
             plugins: Registry::open(root),
+            #[cfg(not(feature = "network-monitor"))]
+            saved_monitor: session.network_monitor,
         };
+        #[cfg(feature = "network-monitor")]
+        if session.network_monitor.unwrap_or(true) {
+            app.plugins.network = Some(crate::plugins::network::Monitor::new());
+        }
         for (i, (saved, pages)) in session.restore().into_iter().enumerate() {
             let links = if i == 0 { urls } else { &[] };
             app.wins
@@ -270,6 +291,10 @@ impl Browser {
 
     pub fn session(&self) -> Session {
         let mut session = Session {
+            #[cfg(feature = "network-monitor")]
+            network_monitor: self.plugins.network_enabled(),
+            #[cfg(not(feature = "network-monitor"))]
+            network_monitor: self.saved_monitor,
             updates: self.updater.prefs.clone(),
             layout: self.layout,
             theme: self.theme,
@@ -298,6 +323,41 @@ impl Browser {
 
     pub fn ready(&self) -> bool {
         self.wins.iter().any(|w| w.ready)
+    }
+
+    #[cfg(feature = "network-monitor")]
+    pub fn network_tick(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
+        let monitor = self.plugins.network.as_mut()?;
+        if let Some((down, up)) = monitor.sample(now) {
+            let available = self.wins.iter().flat_map(|w| &w.tabs).all(|tab| {
+                tab.view.is_none() || tab.traffic.as_ref().is_some_and(|sub| sub.ready())
+            });
+            let sample = json!({"type":"network","down":available.then_some(down),"up":available.then_some(up)});
+            for win in &self.wins {
+                win.send(sample.clone());
+            }
+        }
+        Some(monitor.deadline())
+    }
+
+    #[cfg(feature = "network-monitor")]
+    fn set_network_monitor(&mut self, enabled: bool) {
+        if self.plugins.network.is_some() == enabled {
+            return;
+        }
+        self.plugins.network = enabled.then(crate::plugins::network::Monitor::new);
+        for win in &mut self.wins {
+            for tab in &mut win.tabs {
+                tab.traffic = tab
+                    .view
+                    .as_ref()
+                    .zip(self.plugins.network.as_ref())
+                    .and_then(|(page, m)| {
+                        crate::traffic::Subscription::attach(page, m.counters.clone()).ok()
+                    });
+            }
+            win.snapshot(self.layout, self.theme, self.search, &self.plugins);
+        }
     }
 
     fn update_status(&self) {
@@ -403,7 +463,7 @@ impl Browser {
                     let _ = self.engine.proxy.send_event((id, Message::WakeNext));
                 }
                 if let Some(at) = win.tabs.iter().position(|t| t.id == tab_id && t.sleeping()) {
-                    win.open(at, &mut self.engine)?;
+                    win.open(at, &mut self.engine, &self.plugins)?;
                     if at == win.active {
                         win.place(true);
                     }
@@ -473,6 +533,11 @@ impl Browser {
                 return Ok(false);
             }
             Command::InstallUpdate => return Ok(false),
+            #[cfg(feature = "network-monitor")]
+            Command::NetworkMonitor { enabled } => {
+                self.set_network_monitor(enabled);
+                return Ok(false);
+            }
             Command::Layout {
                 x,
                 y,
@@ -625,7 +690,7 @@ impl Browser {
                 all = true;
             }
         }
-        if focus && let Err(err) = win.open(win.active, &mut self.engine) {
+        if focus && let Err(err) = win.open(win.active, &mut self.engine, &self.plugins) {
             win.notice(&format!("{err:#}"));
         }
         win.place(focus);

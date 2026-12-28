@@ -7,6 +7,8 @@ mod overlay;
 mod plugins;
 mod profile;
 mod security;
+#[cfg(feature = "network-monitor")]
+mod traffic;
 mod updates;
 mod view;
 
@@ -142,6 +144,11 @@ fn run() -> Result<()> {
                 .automatic_in()
                 .filter(|_| ready)
                 .map(|secs| Instant::now() + Duration::from_secs(secs.min(3600)));
+            #[cfg(feature = "network-monitor")]
+            let wake = wake
+                .into_iter()
+                .chain(browser.network_tick(Instant::now()))
+                .min();
             *flow = next_save
                 .into_iter()
                 .chain(wake)

@@ -1,6 +1,8 @@
 //! Lightning Plugin SDK 0.1. The host owns this registry and supplies a count
 //! for the calling window. Plugins are data and never receive host objects.
 mod manifest;
+#[cfg(feature = "network-monitor")]
+pub mod network;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -142,6 +144,8 @@ impl Entry {
 }
 
 pub struct Registry {
+    #[cfg(feature = "network-monitor")]
+    pub network: Option<network::Monitor>,
     directory: PathBuf,
     entries: Vec<Entry>,
     invalid_index: bool,
@@ -165,10 +169,19 @@ impl Registry {
             }
         }
         Self {
+            #[cfg(feature = "network-monitor")]
+            network: None,
             directory,
             entries,
             invalid_index,
         }
+    }
+
+    pub fn network_enabled(&self) -> Option<bool> {
+        #[cfg(feature = "network-monitor")]
+        return Some(self.network.is_some());
+        #[cfg(not(feature = "network-monitor"))]
+        None
     }
 
     pub fn views(&self, tab_count: usize) -> Vec<PluginView> {
