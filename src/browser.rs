@@ -1,0 +1,623 @@
+//! Окна и вкладки. UI и сайты — отдельные дочерние окна одного tao::Window.
+use anyhow::{Context, Result, ensure};
+use serde_json::json;
+use tao::{
+    dpi::{LogicalPosition, LogicalSize},
+    event_loop::EventLoopWindowTarget,
+    platform::windows::WindowBuilderExtWindows,
+    window::{Window, WindowBuilder, WindowId},
+};
+use wry::{Rect, WebContext, WebView, WebViewExtWindows};
+
+use crate::{
+    ipc::{self, Command},
+    plugins::Registry,
+    profile::{Layout, SavedTab, SavedWindow, Search, Section, Session, Theme},
+    security, updates,
+    view::{self, Message, Proxy},
+};
+
+pub type Target = EventLoopWindowTarget<(WindowId, Message)>;
+
+struct Tab {
+    id: u64,
+    url: String,
+    title: String,
+    preferences: Option<Section>,
+    loading: bool,
+    view: Option<WebView>,
+}
+
+impl Tab {
+    fn new(id: u64, saved: SavedTab) -> Self {
+        Self {
+            id,
+            url: saved.url,
+            title: saved.title,
+            preferences: saved.preferences,
+            loading: false,
+            view: None,
+        }
+    }
+
+    fn sleeping(&self) -> bool {
+        self.view.is_none() && !self.url.is_empty()
+    }
+}
+
+/// Окно всегда содержит хотя бы одну вкладку. Порядок полей важен для Drop:
+/// сначала страницы и оболочка, затем родительское окно.
+pub struct Win {
+    tabs: Vec<Tab>,
+    active: usize,
+    next: u64,
+    shown: Option<u64>,
+    content: Option<Rect>,
+    ready: bool,
+    startup: std::ops::Range<u64>,
+    ui: WebView,
+    pub window: Window,
+}
+
+impl Win {
+    fn new(
+        target: &Target,
+        engine: &mut Engine,
+        saved: SavedWindow,
+        pages: Vec<SavedTab>,
+        urls: &[String],
+    ) -> Result<Self> {
+        let window = WindowBuilder::new()
+            .with_title("Axiom Lightning")
+            .with_inner_size(LogicalSize::new(1280., 820.))
+            .with_min_inner_size(LogicalSize::new(620., 400.))
+            .with_decorations(false)
+            .with_undecorated_shadow(true)
+            .with_visible(false)
+            .with_maximized(saved.maximized)
+            .build(target)?;
+        let ui = view::shell(&window, &mut engine.ctx, engine.proxy.clone())?;
+        let mut tabs: Vec<_> = pages
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| Tab::new(i as u64 + 1, t))
+            .collect();
+        let mut active = saved.active;
+        let mut startup = (active as u64 + 1)..(active as u64 + 2);
+        // Ссылки командной строки добавляем к сессии, не затрагивая её прочие вкладки.
+        if !urls.is_empty() {
+            if tabs.len() == 1 && tabs[0].url.is_empty() && tabs[0].preferences.is_none() {
+                tabs.clear();
+            }
+            active = tabs.len();
+            for url in urls {
+                tabs.push(Tab::new(tabs.len() as u64 + 1, SavedTab::new(url, "")));
+            }
+            startup = (active as u64 + 1)..(tabs.len() as u64 + 1);
+        }
+        let next = tabs.len() as u64 + 1;
+        Ok(Self {
+            tabs,
+            active,
+            next,
+            shown: None,
+            content: None,
+            ready: false,
+            startup,
+            ui,
+            window,
+        })
+    }
+
+    fn open(&mut self, index: usize, engine: &mut Engine) -> Result<()> {
+        let tab = &mut self.tabs[index];
+        if !tab.sleeping() {
+            return Ok(());
+        }
+        ensure!(security::valid_url(&tab.url), "Недопустимый адрес");
+        let page = view::page(&self.window, &mut engine.ctx, &engine.proxy, tab.id)
+            .context("Не удалось создать вкладку. Проверьте версию WebView2 Runtime.")?;
+        page.load_url(&tab.url)?;
+        tab.loading = true;
+        tab.view = Some(page);
+        Ok(())
+    }
+
+    fn add(&mut self, saved: SavedTab) {
+        self.active = self.tabs.len();
+        self.tabs.push(Tab::new(self.next, saved));
+        self.next += 1;
+    }
+
+    /// Удаляем только указанную вкладку. Отложенные события для закрытой
+    /// страницы игнорируются благодаря неповторяемым в окне номерам.
+    fn remove(&mut self, index: usize) {
+        self.tabs.remove(index);
+        if self.active > index || self.active == self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+    }
+
+    fn visible_page(&self, id: u64) -> bool {
+        self.shown == Some(id) && self.tabs[self.active].id == id
+    }
+
+    /// Не поднимаем сайт поверх открытого меню. При смене вкладки сначала
+    /// убираем прежний WebView, даже если новый ещё не загрузился.
+    fn place(&mut self, focus: bool) {
+        let tab = &self.tabs[self.active];
+        let visible = tab.view.as_ref().zip(self.content);
+        let next = visible.map(|_| tab.id);
+        if let Some(previous) = self.shown
+            && Some(previous) != next
+            && let Some(view) = self
+                .tabs
+                .iter()
+                .find(|t| t.id == previous)
+                .and_then(|t| t.view.as_ref())
+        {
+            let _ = view.set_visible(false);
+        }
+        if let Some((page, rect)) = visible {
+            let _ = page.set_bounds(rect);
+            if self.shown != next {
+                let _ = page.set_visible(true);
+            }
+            if focus {
+                let _ = page.focus();
+            }
+        } else if focus || self.shown.is_some() {
+            let _ = self.ui.focus();
+        }
+        self.shown = next;
+    }
+
+    fn send(&self, message: serde_json::Value) {
+        if self.ready {
+            let _ = self
+                .ui
+                .evaluate_script(&format!("window.lightning.receive({message})"));
+        }
+    }
+
+    pub fn notice(&self, text: &str) {
+        self.send(json!({"type":"notice","text":text}));
+    }
+
+    fn focus_address(&self) {
+        let _ = self.ui.focus();
+        self.send(json!({"type":"focus_address"}));
+    }
+
+    fn snapshot(&self, layout: Layout, theme: Theme, search: Search, plugins: &Registry) {
+        if !self.ready {
+            return;
+        }
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .map(|t| {
+                json!({
+                    "id": t.id, "title":t.title, "url":t.url, "preferences":t.preferences,
+                    "loading":t.loading, "sleeping":t.sleeping()
+                })
+            })
+            .collect();
+        let active = &self.tabs[self.active];
+        let title = if active.title.is_empty() {
+            "Axiom Lightning".into()
+        } else {
+            format!("{} — Axiom Lightning", active.title)
+        };
+        self.window.set_title(&title);
+        self.send(json!({
+            "type":"state","tabs":tabs,"active":active.id,
+            "layout":layout,"theme":theme,"search":search,"maximized":self.window.is_maximized(),
+            "plugins":plugins.views(tabs.len())
+        }));
+    }
+}
+
+struct Engine {
+    ctx: WebContext,
+    proxy: Proxy,
+}
+
+pub struct Browser {
+    pub updater: updates::Updater,
+    wins: Vec<Win>,
+    engine: Engine,
+    layout: Layout,
+    theme: Theme,
+    search: Search,
+    plugins: Registry,
+}
+
+impl Browser {
+    pub fn new(
+        target: &Target,
+        proxy: Proxy,
+        root: &std::path::Path,
+        session: Session,
+        urls: &[String],
+    ) -> Result<Self> {
+        let mut app = Self {
+            updater: updates::Updater::new(session.updates.clone()),
+            wins: Vec::new(),
+            engine: Engine {
+                ctx: WebContext::new(Some(root.join("webview"))),
+                proxy,
+            },
+            layout: session.layout,
+            theme: session.theme,
+            search: session.search,
+            plugins: Registry::open(root),
+        };
+        for (i, (saved, pages)) in session.restore().into_iter().enumerate() {
+            let links = if i == 0 { urls } else { &[] };
+            app.wins
+                .push(Win::new(target, &mut app.engine, saved, pages, links)?);
+        }
+        Ok(app)
+    }
+
+    pub fn session(&self) -> Session {
+        let mut session = Session {
+            updates: self.updater.prefs.clone(),
+            layout: self.layout,
+            theme: self.theme,
+            search: self.search,
+            ..Default::default()
+        };
+        for win in &self.wins {
+            session.windows.push(SavedWindow {
+                tabs: win.tabs.len(),
+                active: win.active,
+                maximized: win.window.is_maximized(),
+            });
+            session
+                .tabs
+                .extend(win.tabs.iter().map(|t| match t.preferences {
+                    Some(section) => SavedTab::preferences(section),
+                    None => SavedTab::new(&t.url, &t.title),
+                }));
+        }
+        session
+    }
+
+    pub fn by_id(&self, id: WindowId) -> Option<&Win> {
+        self.wins.iter().find(|w| w.window.id() == id)
+    }
+
+    pub fn ready(&self) -> bool {
+        self.wins.iter().any(|w| w.ready)
+    }
+
+    fn update_status(&self) {
+        let status = self.updater.state();
+        for win in &self.wins {
+            if win.ready {
+                win.send(status.clone());
+            }
+        }
+    }
+
+    pub fn check_updates(&mut self) {
+        if let Some(win) = self.wins.first() {
+            self.updater
+                .start(win.window.id(), self.engine.proxy.clone(), false);
+            self.update_status();
+        }
+    }
+
+    pub fn install_update(&self, id: WindowId, profile: &crate::profile::Profile) -> Result<bool> {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO, MessageBoxW,
+        };
+        use windows_core::HSTRING;
+        let Some(win) = self.by_id(id) else {
+            return Ok(false);
+        };
+        let Some(package) = self.updater.package.as_ref() else {
+            return Ok(false);
+        };
+        if win.tabs[win.active].preferences != Some(Section::Updates) {
+            return Ok(false);
+        }
+        let text = HSTRING::from(format!(
+            "Установить Lightning {} и перезапустить браузер?\n\nВсе окна закроются. Вкладки восстановятся, но несохранённый текст на сайтах может быть потерян.",
+            package.version
+        ));
+        // SAFETY: message and title remain valid for the entire modal call.
+        let answer = unsafe {
+            MessageBoxW(
+                None,
+                &text,
+                &HSTRING::from("Обновление Axiom Lightning"),
+                MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
+            )
+        };
+        if answer != IDYES {
+            return Ok(false);
+        }
+        profile
+            .save(&self.session())
+            .context("Обновление отменено. Не удалось сохранить вкладки")?;
+        updates::install::launch(
+            &package.exe,
+            &package.version,
+            &package.signature,
+            &profile.root,
+        )
+        .context("Не удалось установить обновление. Проверьте доступ к папке браузера")?;
+        Ok(true)
+    }
+
+    pub fn warn_save(&self) {
+        for win in &self.wins {
+            win.notice("Не удалось сохранить сессию. Проверьте доступ к папке профиля.");
+        }
+    }
+
+    pub fn resize(&self, id: WindowId) {
+        if let Some(win) = self.by_id(id) {
+            view::resize_shell(&win.window, &win.ui);
+            win.snapshot(self.layout, self.theme, self.search, &self.plugins);
+        }
+    }
+
+    /// События хоста всегда приходят вместе с идентификатором реального окна.
+    /// Возвращает true только когда закрывают последнее окно.
+    pub fn dispatch(&mut self, target: &Target, id: WindowId, msg: Message) -> Result<bool> {
+        // An outstanding check belongs to the profile, even if its window closed.
+        if let Message::Update(outcome) = msg {
+            self.updater.finish(outcome);
+            self.update_status();
+            return Ok(false);
+        }
+        let Some(index) = self.wins.iter().position(|w| w.window.id() == id) else {
+            return Ok(false);
+        };
+        let win = &mut self.wins[index];
+        let cmd = match msg {
+            Message::Shell(cmd) => cmd,
+            // Не задерживать первый кадр оболочки и обработку клавиатуры
+            // из-за серии URL из командной строки. Между событиями вкладки
+            // можно закрыть — ищем их по номеру, не по позиции в списке.
+            Message::WakeNext => {
+                let Some(tab_id) = win.startup.next() else {
+                    return Ok(false);
+                };
+                if !win.startup.is_empty() {
+                    let _ = self.engine.proxy.send_event((id, Message::WakeNext));
+                }
+                if let Some(at) = win.tabs.iter().position(|t| t.id == tab_id && t.sleeping()) {
+                    win.open(at, &mut self.engine)?;
+                    if at == win.active {
+                        win.place(true);
+                    }
+                    win.snapshot(self.layout, self.theme, self.search, &self.plugins);
+                }
+                return Ok(false);
+            }
+            Message::Shortcut(tab, cmd) if win.visible_page(tab) => cmd,
+            Message::Notice(text) => {
+                win.notice(text);
+                return Ok(false);
+            }
+            Message::Popup(tab, url) if win.visible_page(tab) && security::valid_url(&url) => {
+                win.add(SavedTab::new(&url, ""));
+                Command::Activate {
+                    id: win.tabs[win.active].id,
+                }
+            }
+            Message::Shortcut(..) | Message::Popup(..) | Message::Update(_) => return Ok(false),
+            Message::Title(id, _) | Message::Load(id, _) | Message::Source(id) => {
+                let Some(tab) = win.tabs.iter_mut().find(|t| t.id == id) else {
+                    return Ok(false);
+                };
+                match msg {
+                    Message::Title(_, title) => tab.title = title,
+                    Message::Load(_, started) => tab.loading = started,
+                    _ => {}
+                }
+                if let Some(page) = &tab.view
+                    && let Ok(raw) = page.url()
+                    && security::valid_url(&raw)
+                {
+                    tab.url = raw;
+                }
+                win.snapshot(self.layout, self.theme, self.search, &self.plugins);
+                return Ok(false);
+            }
+        };
+        let mut all = false;
+        let mut focus = false;
+        let mut address = false;
+        let mut notice = None;
+        match cmd {
+            Command::Ready => {
+                if !win.ready {
+                    let _ = self.engine.proxy.send_event((id, Message::WakeNext));
+                }
+                win.ready = true;
+                win.window.set_visible(true);
+                let _ = win.ui.focus();
+                win.snapshot(self.layout, self.theme, self.search, &self.plugins);
+                win.send(self.updater.state());
+                return Ok(false);
+            }
+            Command::CheckUpdates | Command::DownloadUpdate => {
+                self.updater.start(
+                    id,
+                    self.engine.proxy.clone(),
+                    matches!(cmd, Command::DownloadUpdate),
+                );
+                self.update_status();
+                return Ok(false);
+            }
+            Command::AutoUpdates { enabled } => {
+                self.updater.prefs.auto_updates = enabled;
+                self.update_status();
+                return Ok(false);
+            }
+            Command::InstallUpdate => return Ok(false),
+            Command::Layout {
+                x,
+                y,
+                width,
+                height,
+                covered,
+            } => {
+                let size = win
+                    .window
+                    .inner_size()
+                    .to_logical::<u32>(win.window.scale_factor());
+                let w = width.min(size.width.saturating_sub(x));
+                let h = height.min(size.height.saturating_sub(y));
+                win.content = (!covered && w > 0 && h > 0).then(|| Rect {
+                    position: LogicalPosition::new(x as f64, y as f64).into(),
+                    size: LogicalSize::new(w as f64, h as f64).into(),
+                });
+                win.place(false);
+                return Ok(false);
+            }
+            Command::NewWindow => {
+                self.wins.push(Win::new(
+                    target,
+                    &mut self.engine,
+                    SavedWindow::default(),
+                    vec![SavedTab::default()],
+                    &[],
+                )?);
+                return Ok(false);
+            }
+            Command::NewTab => {
+                win.add(SavedTab::default());
+                focus = true;
+                address = true;
+            }
+            Command::Preferences { section } => {
+                if let Some(at) = win.tabs.iter().position(|t| t.preferences.is_some()) {
+                    win.active = at;
+                    if section.is_some() {
+                        win.tabs[at].preferences = section;
+                    }
+                } else {
+                    win.add(SavedTab::preferences(section.unwrap_or_default()));
+                }
+                focus = true;
+            }
+            Command::Activate { id } => {
+                let Some(at) = win.tabs.iter().position(|t| t.id == id) else {
+                    return Ok(false);
+                };
+                win.active = at;
+                focus = true;
+            }
+            Command::CloseTab { id } => {
+                let Some(at) = win.tabs.iter().position(|t| t.id == id) else {
+                    return Ok(false);
+                };
+                win.remove(at);
+                if win.tabs.is_empty() {
+                    win.add(SavedTab::default());
+                    return Ok(self.close(index));
+                }
+                focus = true;
+            }
+            Command::CloseWindow => return Ok(self.close(index)),
+            Command::Navigate { input } => {
+                let url = ipc::address(&input, self.search.engine)
+                    .context("Проверьте адрес. Поддерживаются HTTP и HTTPS без логина и пароля.")?;
+                let tab = &mut win.tabs[win.active];
+                if let Some(page) = &tab.view {
+                    page.load_url(&url)?;
+                    tab.loading = true;
+                }
+                tab.preferences = None;
+                tab.url = url;
+                tab.title.clear();
+                focus = true;
+            }
+            Command::Back | Command::Forward | Command::Reload | Command::Stop => {
+                let tab = &mut win.tabs[win.active];
+                if let Some(page) = &tab.view {
+                    match cmd {
+                        Command::Back => page.go_back()?,
+                        Command::Forward => page.go_forward()?,
+                        Command::Reload => page.reload()?,
+                        _ => {
+                            // SAFETY: вызов внутри UI-потока, вкладка жива.
+                            unsafe { page.webview().Stop()? };
+                            tab.loading = false;
+                        }
+                    }
+                }
+                focus = true;
+            }
+            Command::FocusAddress => {
+                win.focus_address();
+                return Ok(false);
+            }
+            Command::Minimize => {
+                win.window.set_minimized(true);
+                return Ok(false);
+            }
+            Command::Maximize => win.window.set_maximized(!win.window.is_maximized()),
+            Command::Drag => {
+                let _ = win.window.drag_window();
+                return Ok(false);
+            }
+            Command::Appearance { layout, theme } => {
+                self.layout = layout;
+                self.theme = theme;
+                all = true;
+            }
+            Command::SearchEngine { engine } => {
+                self.search.engine = engine;
+                all = true;
+            }
+            Command::SearchStyle { style } => {
+                self.search.style = style;
+                all = true;
+            }
+            Command::Plugin { request } => {
+                let result = self.plugins.apply(request, win.tabs.len());
+                notice = match result {
+                    // Always distinguish manifest text from host diagnostics.
+                    Ok(text) => text.map(|body| format!("Плагин · {body}")),
+                    Err(e) => Some(e),
+                };
+                all = true;
+            }
+        }
+        if focus && let Err(err) = win.open(win.active, &mut self.engine) {
+            win.notice(&format!("{err:#}"));
+        }
+        win.place(focus);
+        if all {
+            for other in &self.wins {
+                other.snapshot(self.layout, self.theme, self.search, &self.plugins);
+            }
+        } else {
+            win.snapshot(self.layout, self.theme, self.search, &self.plugins);
+        }
+        if address {
+            self.wins[index].focus_address();
+        }
+        if let Some(text) = notice {
+            self.wins[index].notice(&text);
+        }
+        Ok(false)
+    }
+
+    fn close(&mut self, index: usize) -> bool {
+        if self.wins.len() == 1 {
+            // Держим живым до последнего сохранения в основном цикле.
+            return true;
+        }
+        self.wins.remove(index);
+        false
+    }
+}

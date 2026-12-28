@@ -1,0 +1,260 @@
+//! Lightning Plugin SDK 0.1. The host owns this registry and supplies a count
+//! for the calling window. Plugins are data and never receive host objects.
+mod manifest;
+mod storage;
+#[cfg(test)]
+mod tests;
+
+use std::path::{Path, PathBuf};
+
+use manifest::Manifest;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+const MAX_PLUGINS: usize = 16;
+const BAD_INDEX: &str = "Не удалось прочитать каталог плагинов. Изменения заблокированы";
+const CHANGED: &str = "Манифест изменён или повреждён. Переустановите плагин";
+const INACTIVE: &str = "Плагин выключен или выгружен";
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PluginRequest {
+    Install { manifest: String },
+    Enable { id: String, grants: Vec<String> },
+    Disable { id: String },
+    Unload { id: String },
+    Remove { id: String },
+    Invoke { id: String, command: String },
+}
+
+#[derive(Serialize)]
+pub struct PluginView {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub permissions: Vec<String>,
+    pub enabled: bool,
+    pub loaded: bool,
+    pub buttons: Vec<ButtonView>,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct ButtonView {
+    pub command: String,
+    pub label: String,
+    pub badge: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Consent {
+    digest: String,
+    grants: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    id: String,
+    name: String,
+    version: String,
+    permissions: Vec<String>,
+    digest: String,
+    consent: Option<Consent>,
+    #[serde(skip)]
+    loaded: Option<Manifest>,
+    #[serde(skip)]
+    error: Option<String>,
+}
+
+fn digest(raw: &str) -> String {
+    format!("{:x}", Sha256::digest(raw.as_bytes()))
+}
+
+impl Entry {
+    fn install(raw: &str) -> Result<Self, String> {
+        let m = Manifest::parse(raw)?;
+        Ok(Self {
+            id: m.id,
+            name: m.name,
+            version: m.version,
+            permissions: m.permissions,
+            digest: digest(raw),
+            consent: None,
+            loaded: None,
+            error: None,
+        })
+    }
+
+    // Prefix keeps even ids such as "con" away from Windows device names.
+    fn path(&self, directory: &Path) -> PathBuf {
+        directory.join(format!("plugin-{}.json", self.id))
+    }
+
+    fn authorized(&self) -> bool {
+        self.consent.as_ref().is_some_and(|consent| {
+            consent.digest == self.digest
+                && consent.grants.len() == self.permissions.len()
+                && self.permissions.iter().all(|p| consent.grants.contains(p))
+        })
+    }
+
+    fn load(&mut self, directory: &Path) -> Result<(), String> {
+        if !self.authorized() {
+            return Err("Не подтверждены все разрешения этой версии плагина".into());
+        }
+        let raw = storage::read(&self.path(directory), manifest::MAX_BYTES)
+            .map_err(|_| "Не удалось прочитать файл плагина")?;
+        if digest(&raw) != self.digest {
+            return Err(CHANGED.into());
+        }
+        let m = Manifest::parse(&raw)?;
+        if self.id != m.id
+            || self.name != m.name
+            || self.version != m.version
+            || self.permissions != m.permissions
+        {
+            return Err(CHANGED.into());
+        }
+        self.loaded = Some(m);
+        self.error = None;
+        Ok(())
+    }
+
+    fn active(&self) -> Option<&Manifest> {
+        self.loaded.as_ref().filter(|_| self.authorized())
+    }
+
+    fn view(&self, tab_count: usize) -> PluginView {
+        let active = self.active();
+        PluginView {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            version: self.version.clone(),
+            permissions: self.permissions.clone(),
+            enabled: self.consent.is_some(),
+            loaded: active.is_some(),
+            buttons: active.map(|m| m.buttons(tab_count)).unwrap_or_default(),
+            error: self.error.clone(),
+        }
+    }
+}
+
+pub struct Registry {
+    directory: PathBuf,
+    entries: Vec<Entry>,
+    invalid_index: bool,
+}
+
+impl Registry {
+    pub fn open(root: &Path) -> Self {
+        let directory = root.join("plugins");
+        let catalog = storage::catalog(&directory);
+        let invalid_index = catalog.is_err();
+        if invalid_index {
+            eprintln!("{BAD_INDEX}");
+        }
+        let mut entries = catalog.unwrap_or_default();
+        for entry in &mut entries {
+            // Do not even stat the manifest of a disabled plugin.
+            if entry.consent.is_some()
+                && let Err(error) = entry.load(&directory)
+            {
+                entry.error = Some(error);
+            }
+        }
+        Self {
+            directory,
+            entries,
+            invalid_index,
+        }
+    }
+
+    pub fn views(&self, tab_count: usize) -> Vec<PluginView> {
+        self.entries.iter().map(|p| p.view(tab_count)).collect()
+    }
+
+    fn position(&self, id: &str) -> Result<usize, String> {
+        self.entries
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or_else(|| "Плагин не установлен".into())
+    }
+
+    pub fn apply(
+        &mut self,
+        request: PluginRequest,
+        tab_count: usize,
+    ) -> Result<Option<String>, String> {
+        use PluginRequest::*;
+        if self.invalid_index {
+            return Err(BAD_INDEX.into());
+        }
+        // Never decode effects from IPC. Only a loaded, approved manifest can
+        // select an action, and invocation never causes a lazy load.
+        let request = match request {
+            Invoke { id, command } => {
+                let plugin = self.entries[self.position(&id)?].active().ok_or(INACTIVE)?;
+                return plugin.invoke(&command, tab_count).map(Some);
+            }
+            Unload { id } => {
+                let i = self.position(&id)?;
+                self.entries[i].loaded = None;
+                return Ok(None);
+            }
+            other => other,
+        };
+
+        storage::prepare(&self.directory)?;
+        // The atomic index replacement is the commit point. Keep live state
+        // untouched on failure. Unreferenced files are never discovered.
+        let mut next = self.entries.clone();
+        let mut removed = None;
+        let mut installed = None;
+        match request {
+            Install { manifest } => {
+                if next.len() >= MAX_PLUGINS {
+                    return Err("Можно установить до 16 плагинов".into());
+                }
+                let entry = Entry::install(&manifest)?;
+                if self.position(&entry.id).is_ok() {
+                    return Err("Плагин с таким идентификатором уже установлен".into());
+                }
+                let path = entry.path(&self.directory);
+                storage::write(&path, manifest.as_bytes())?;
+                installed = Some(path);
+                next.push(entry);
+            }
+            Enable { id, grants } => {
+                let entry = &mut next[self.position(&id)?];
+                entry.consent = Some(Consent {
+                    digest: entry.digest.clone(),
+                    grants,
+                });
+                entry.load(&self.directory)?;
+            }
+            Disable { id } => {
+                let entry = &mut next[self.position(&id)?];
+                entry.consent = None;
+                entry.loaded = None;
+                entry.error = None;
+            }
+            Remove { id } => {
+                removed = Some(next.remove(self.position(&id)?).path(&self.directory));
+            }
+            Unload { .. } | Invoke { .. } => unreachable!(),
+        }
+        if let Err(error) = storage::commit(&self.directory, &next) {
+            if let Some(path) = installed {
+                storage::discard(&path);
+            }
+            return Err(error);
+        }
+        self.entries = next;
+        if let Some(path) = removed {
+            storage::discard(&path);
+        }
+        Ok(None)
+    }
+}

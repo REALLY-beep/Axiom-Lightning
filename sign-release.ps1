@@ -1,0 +1,111 @@
+#requires -Version 7.2
+<#
+Run in PowerShell on Windows. Keep the publisher file outside source and release
+directories. Only the public X || Y hex string belongs in the build environment.
+
+  $env:LIGHTNING_UPDATE_PUBLIC_KEY = ./sign-release.ps1 -Initialize   # once
+  $env:LIGHTNING_UPDATE_PUBLIC_KEY = ./sign-release.ps1 -PublicKey    # subsequent builds
+  cargo build --release --locked
+  ./sign-release.ps1 -Exe ./target/release/axiom-lightning.exe -Version 0.1.2
+
+For local tests, use a disposable copy of the EXE. This returns a one-time public
+key and writes only the adjacent .sig. The private key is discarded on exit.
+
+  ./sign-release.ps1 -TestOnly -Exe ./target/test/axiom-lightning.exe -Version 0.1.2
+#>
+using namespace System.Security.Cryptography
+
+[CmdletBinding(DefaultParameterSetName = 'Sign')]
+param(
+    [Parameter(Mandatory, ParameterSetName = 'Initialize')] [switch]$Initialize,
+    [Parameter(Mandatory, ParameterSetName = 'PublicKey')] [switch]$PublicKey,
+    [Parameter(Mandatory, ParameterSetName = 'Test')] [switch]$TestOnly,
+    [Parameter(ParameterSetName = 'Sign')]
+    [Parameter(ParameterSetName = 'Initialize')]
+    [Parameter(ParameterSetName = 'PublicKey')]
+    [string]$KeyPath = (Join-Path $env:LOCALAPPDATA 'AxiomLightning/Publisher/update-p256.dpapi'),
+    [Parameter(Mandatory, ParameterSetName = 'Sign')]
+    [Parameter(Mandatory, ParameterSetName = 'Test')]
+    [string]$Exe,
+    [Parameter(Mandatory, ParameterSetName = 'Sign')]
+    [Parameter(Mandatory, ParameterSetName = 'Test')]
+    [ValidatePattern('\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z')]
+    [string]$Version
+)
+$ErrorActionPreference = 'Stop'
+if (!$IsWindows) { throw 'Windows is required.' }
+if (!$TestOnly) {
+    $KeyPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($KeyPath)
+    $root = if (Test-Path -LiteralPath "$PSScriptRoot/../Cargo.toml") {
+        Split-Path -Parent $PSScriptRoot
+    } else { $PSScriptRoot }
+    if ($KeyPath.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Select a key path outside the source tree.'
+    }
+}
+
+$key = [ECDsa]::Create([ECCurve+NamedCurves]::nistP256)
+try {
+    $scope = [DataProtectionScope]::CurrentUser
+    if ($Initialize) {
+        $secret = $key.ExportPkcs8PrivateKey()
+        try { $protected = [ProtectedData]::Protect($secret, $null, $scope) }
+        finally { [Array]::Clear($secret, 0, $secret.Length) }
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($KeyPath))
+        $file = [IO.File]::Open($KeyPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $file.Write($protected, 0, $protected.Length) }
+        finally { $file.Dispose() }
+    } elseif (!$TestOnly) {
+        $secret = [ProtectedData]::Unprotect([IO.File]::ReadAllBytes($KeyPath), $null, $scope)
+        try {
+            $read = 0
+            $key.ImportPkcs8PrivateKey($secret, [ref]$read)
+            if ($read -ne $secret.Length) { throw 'Invalid publisher file.' }
+        } finally { [Array]::Clear($secret, 0, $secret.Length) }
+    }
+    $public = $key.ExportParameters($false)
+    if ($public.Curve.Oid.Value -ne [ECCurve+NamedCurves]::nistP256.Oid.Value) {
+        throw 'A P-256 key is required.'
+    }
+    $hex = [Convert]::ToHexString([byte[]]($public.Q.X + $public.Q.Y))
+    if ($Initialize -or $PublicKey) { return $hex }
+    if (!$TestOnly -and $env:LIGHTNING_UPDATE_PUBLIC_KEY -ne $hex) {
+        throw 'Set LIGHTNING_UPDATE_PUBLIC_KEY from -PublicKey before building and signing.'
+    }
+
+    $artifact = Get-Item -LiteralPath $Exe
+    if ($artifact.Name -cne 'axiom-lightning.exe') { throw 'Unexpected asset name.' }
+    $inputFile = [IO.File]::OpenRead($artifact.FullName)
+    try {
+        $info = $artifact.VersionInfo
+        if ($info.ProductName -cne 'Axiom Lightning' -or $info.ProductVersion -notin @($Version, "$Version.0")) {
+            throw 'Product or version mismatch.'
+        }
+        $bytes = [IO.File]::ReadAllBytes($artifact.FullName)
+        $pe = [BitConverter]::ToUInt32($bytes, 0x3c)
+        if ([BitConverter]::ToUInt16($bytes, 0) -ne 0x5a4d -or
+            [BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550 -or
+            [BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664 -or
+            [BitConverter]::ToUInt16($bytes, $pe + 24) -ne 0x20b) {
+            throw 'Expected a Windows x64 executable.'
+        }
+        # Keep this domain and field order in sync with src/updates/signature.rs.
+        $hash = [IncrementalHash]::CreateHash([HashAlgorithmName]::SHA256)
+        try {
+            $hash.AppendData([Text.Encoding]::ASCII.GetBytes("Axiom Lightning/windows-x64/update-v1`0$Version`0"))
+            $hash.AppendData($bytes)
+            $digest = $hash.GetHashAndReset()
+        } finally { $hash.Dispose() }
+        $format = [DSASignatureFormat]::IeeeP1363FixedFieldConcatenation
+        $signature = $key.SignHash($digest, $format)
+        if ($signature.Length -ne 64 -or !$key.VerifyHash($digest, $signature, $format)) {
+            throw 'Signature self-check failed.'
+        }
+        $outputPath = $artifact.FullName + '.sig'
+        $outputFile = [IO.File]::Open($outputPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $outputFile.Write($signature, 0, $signature.Length) }
+        finally { $outputFile.Dispose() }
+        if ($TestOnly) { return $hex }
+        return $outputPath
+    } finally { $inputFile.Dispose() }
+} finally { $key.Dispose() }

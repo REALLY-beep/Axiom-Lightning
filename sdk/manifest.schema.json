@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Axiom Lightning Plugin API 0.1",
+  "description": "Один JSON в UTF-8 до 16 КиБ. Уникальность идентификаторов и ссылки между разделами дополнительно проверяет Rust.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["api_version", "id", "name", "version", "permissions", "commands", "ui"],
+  "properties": {
+    "api_version": { "const": "0.1" },
+    "id": { "$ref": "#/$defs/id" },
+    "name": { "$ref": "#/$defs/text", "maxLength": 48 },
+    "version": { "type": "string", "pattern": "^[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}$" },
+    "permissions": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 4,
+      "uniqueItems": true,
+      "items": { "enum": ["ui.toolbar", "ui.toast", "ui.badge", "tabs.count"] },
+      "allOf": [
+        { "contains": { "const": "ui.toolbar" } },
+        { "contains": { "const": "ui.toast" } }
+      ]
+    },
+    "commands": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "action", "text"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "action": { "enum": ["toast", "toast_count"] },
+          "text": { "$ref": "#/$defs/text", "maxLength": 160 }
+        }
+      }
+    },
+    "events": {
+      "type": "array",
+      "maxItems": 4,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["event", "action", "command"],
+        "properties": {
+          "event": { "const": "tabs.count_changed" },
+          "action": { "const": "set_badge" },
+          "command": { "$ref": "#/$defs/id" }
+        }
+      }
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["toolbar"],
+      "properties": {
+        "toolbar": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["command", "label"],
+            "properties": {
+              "command": { "$ref": "#/$defs/id" },
+              "label": { "$ref": "#/$defs/text", "maxLength": 24 }
+            }
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "$ref": "#/$defs/hasBadge" },
+      "then": { "properties": { "permissions": { "contains": { "const": "ui.badge" } } } },
+      "else": { "properties": { "permissions": { "not": { "contains": { "const": "ui.badge" } } } } }
+    },
+    {
+      "if": {
+        "anyOf": [
+          { "$ref": "#/$defs/hasBadge" },
+          { "properties": { "commands": { "contains": { "properties": { "action": { "const": "toast_count" } } } } } }
+        ]
+      },
+      "then": { "properties": { "permissions": { "contains": { "const": "tabs.count" } } } },
+      "else": { "properties": { "permissions": { "not": { "contains": { "const": "tabs.count" } } } } }
+    }
+  ],
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,47}$" },
+    "text": {
+      "type": "string",
+      "pattern": "\\S",
+      "not": { "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff]" }
+    },
+    "hasBadge": { "required": ["events"], "properties": { "events": { "minItems": 1 } } }
+  }
+}

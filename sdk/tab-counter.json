@@ -1,0 +1,18 @@
+{
+  "api_version": "0.1",
+  "id": "tab-counter",
+  "name": "Счётчик вкладок",
+  "version": "1.0.0",
+  "permissions": ["ui.toolbar", "ui.toast", "ui.badge", "tabs.count"],
+  "commands": [
+    { "id": "show-count", "action": "toast_count", "text": "Вкладок в этом окне" }
+  ],
+  "events": [
+    { "event": "tabs.count_changed", "action": "set_badge", "command": "show-count" }
+  ],
+  "ui": {
+    "toolbar": [
+      { "command": "show-count", "label": "Вкладки" }
+    ]
+  }
+}

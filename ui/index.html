@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="ru" data-theme="dark" data-layout="tech">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Axiom Lightning</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="logo-google" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="12" fill="white"/>
+      <path fill="#4285f4" d="M21.5 12.2c0-.7-.1-1.4-.2-2H12v3.9h5.4a4.6 4.6 0 0 1-2 3v2.6h3.3a9.9 9.9 0 0 0 2.8-7.5"/>
+      <path fill="#34a853" d="M12 22c2.7 0 5-.9 6.7-2.4l-3.3-2.5c-.9.6-2 1-3.4 1a6 6 0 0 1-5.6-4.2H3v2.6A10 10 0 0 0 12 22"/>
+      <path fill="#fbbc05" d="M6.4 13.9a6 6 0 0 1 0-3.8V7.5H3a10 10 0 0 0 0 9Z"/>
+      <path fill="#ea4335" d="M12 5.9c1.5 0 2.9.5 3.9 1.5l2.9-2.8A9.8 9.8 0 0 0 12 2a10 10 0 0 0-9 5.5l3.4 2.6A6 6 0 0 1 12 5.9"/>
+    </symbol>
+    <symbol id="logo-yandex" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="12" fill="#fc3f1d"/>
+      <path fill="white" d="M16.8 4.2v15.6H14V6.4h-1.3c-2.4 0-3.6 1.1-3.6 3 0 2 1 2.9 2.9 4.2l1 .7-3.8 5.5H6l3.5-5C7.4 13.3 6.3 12 6.3 9.6c0-3.4 2.3-5.4 6.3-5.4z"/>
+    </symbol>
+    <symbol id="logo-duckduckgo" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="11.5" fill="#de5833" stroke="#fff"/>
+      <path fill="white" d="M10 22 9 15C3 12 5 5 10 5h1L9 3q4 0 5 3c4 1 4 7-1 9l2 7q-2 1-5 0"/>
+      <circle cx="10" cy="9" r="1"/><circle cx="15" cy="9" r=".8"/>
+      <path fill="#ffc838" d="M11 11q3 1 9-1c2 1-1 3-6 3l4 1q-8 2-7-3"/>
+      <path fill="#42a540" d="m9 16 4 1.5 4-2v5l-4-1.5-4 2z"/>
+    </symbol>
+    <symbol id="logo-bing" viewBox="0 0 24 24">
+      <path fill="#48c6fa" d="M5 1.5 10 4v13.5L5 20z"/>
+      <path fill="#12a9bd" d="m11 8 7 2.6q4 1.5 2 6L14 14z"/>
+      <path fill="#258ff0" d="M5 20 17 13q4-2 3 3l-10 6.5z"/>
+    </symbol>
+  </svg>
+  <div class="brand" data-drag>
+    <img src="./lightning.svg" width="24" height="24" alt="">
+    <span>AXIOM<small>LIGHTNING</small></span>
+  </div>
+  <nav id="strip" aria-label="Вкладки" data-drag>
+    <div id="tabs" data-drag></div>
+    <button data-icon="plus" data-cmd="new_tab" aria-label="Новая вкладка" title="Новая вкладка (Ctrl+T)"><span>Новая вкладка</span></button>
+  </nav>
+  <div class="windows" data-drag>
+    <button data-icon="minus" data-cmd="minimize" aria-label="Свернуть"></button>
+    <button data-icon="square" data-cmd="maximize" aria-label="Развернуть"></button>
+    <button data-icon="x" data-cmd="close_window" aria-label="Закрыть окно"></button>
+  </div>
+  <header data-drag>
+    <button data-icon="back" data-cmd="back" aria-label="Назад" title="Назад (Alt+←)"></button>
+    <button data-icon="forward" data-cmd="forward" aria-label="Вперёд" title="Вперёд (Alt+→)"></button>
+    <button id="reload" data-icon="reload" data-cmd="reload" aria-label="Обновить" title="Обновить (F5)"></button>
+    <form id="omnibox">
+      <button id="addressEngine" class="engine" type="button" aria-haspopup="dialog" aria-controls="engines" aria-expanded="false"></button>
+      <input id="address" aria-label="Адрес и поиск" autocomplete="off" spellcheck="false" placeholder="Поиск или адрес сайта" dir="ltr">
+      <output id="message" role="status" hidden></output>
+    </form>
+    <div id="extensions"></div>
+    <button id="menuButton" data-icon="more" aria-label="Меню" aria-haspopup="dialog"></button>
+  </header>
+  <main id="page">
+    <section id="start">
+      <div class="meta"><span>Новая вкладка</span><time id="date"></time></div>
+      <div class="stage">
+        <div class="intro">
+          <h1>Поймай<br><span>свой темп.</span></h1>
+          <h1 class="pulse-lockup" style="display:var(--pulse-display,none)">
+            <svg class="pulse-grille" viewBox="0 0 353 206" aria-hidden="true">
+              <defs>
+                <path id="pulse-arc" d="M90 9c-103 27-103 155 0 182h16c-103-27-103-155 0-182Z"/>
+                <g id="pulse-arcs">
+                  <use href="#pulse-arc" x="0"/>
+                  <use href="#pulse-arc" x="25"/>
+                  <use href="#pulse-arc" x="50"/>
+                  <use href="#pulse-arc" x="75"/>
+                  <use href="#pulse-arc" x="100"/>
+                  <use href="#pulse-arc" x="125"/>
+                  <use href="#pulse-arc" x="150"/>
+                </g>
+                <linearGradient id="pulse-cut" x1="0" x2="0" y1="0" y2="1">
+                  <stop stop-color="#727377"/><stop offset=".6" stop-color="#98999b"/><stop offset="1" stop-color="#727377"/>
+                </linearGradient>
+                <linearGradient id="pulse-orange" x1="0" x2=".25" y1="0" y2="1">
+                  <stop stop-color="#ff5c2e"/><stop offset=".65" stop-color="#f84918"/><stop offset="1" stop-color="#ed3f10"/>
+                </linearGradient>
+                <linearGradient id="pulse-redbevel" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#ff9f7e"/><stop offset=".6" stop-color="#ec4011"/><stop offset="1" stop-color="#af2608"/></linearGradient>
+                <pattern id="pulse-perforations" patternUnits="userSpaceOnUse" width="4" height="4">
+                  <circle cx="1" cy="1" r=".83" fill="#000" opacity=".46"/><circle cx="3" cy="3" r=".83" fill="#000" opacity=".46"/>
+                </pattern>
+              </defs>
+              <use href="#pulse-arcs" fill="#060708" transform="translate(0 3)"/>
+              <use href="#pulse-arcs" fill="url(#pulse-cut)"/>
+              <use href="#pulse-arcs" fill="url(#pulse-perforations)"/>
+              <g transform="translate(249 100)">
+                <circle cy="3" r="96" fill="#656567"/>
+                <circle cy="1" r="96" fill="#101011"/>
+                <circle cy="2" r="91" fill="#982408"/>
+                <circle cy="-1" r="91" fill="url(#pulse-redbevel)"/>
+                <circle cy="-1" r="88.5" fill="url(#pulse-orange)"/>
+                <path fill="#ff8256" transform="translate(0 1.6)" d="M23-69-43 15H-5L-23 67 44-17H6Z"/>
+                <path fill="#1c1c19" d="M23-69-43 15H-5L-23 67 44-17H6Z"/>
+              </g>
+            </svg>Lightning
+          </h1>
+          <div class="pulse-bezel">
+            <form id="search">
+              <button id="queryEngine" class="engine" type="button" aria-haspopup="dialog" aria-controls="engines" aria-expanded="false"></button>
+              <input id="query" autocomplete="off" spellcheck="false" placeholder="Поиск в интернете или адрес сайта" aria-label="Поиск в интернете или адрес сайта">
+              <button type="submit" class="submit" data-icon="forward" aria-label="Найти" title="Найти (Enter)"></button>
+            </form>
+          </div>
+          <div id="shortcuts">
+            <button data-cmd="new_tab" data-icon="plus">Новая вкладка <kbd>Ctrl + T</kbd></button>
+            <button data-cmd="new_window" data-icon="window">Новое окно <kbd>Ctrl + N</kbd></button>
+          </div>
+          <section id="resume" hidden>
+            <h2>Открытые вкладки</h2>
+            <div id="sites"></div>
+          </section>
+        </div>
+        <svg class="drawing" viewBox="0 0 360 440" fill="none" stroke="currentColor" aria-hidden="true">
+          <g opacity=".45">
+            <path d="M0 62H174L228 8M0 84H184L260 8M0 106H194L288 12M0 128H204L302 30"/>
+            <path d="M360 305H193L77 421M360 327H203L101 429M360 349H213L133 429M360 371H223L165 429"/>
+            <path d="M248 74L205 177H323L91 411" stroke-dasharray="3 6"/>
+          </g>
+          <path d="M261 14L22 268H142L69 431L333 157H198Z" stroke-width="2" stroke-linejoin="round"/>
+          <path d="M177 62L214 23M178 78L220 34M180 93L205 67M183 106L196 92" stroke-width="1.5"/>
+        </svg>
+      </div>
+      <footer>AXIOM LIGHTNING<span>CORE v0.1</span></footer>
+    </section>
+  <section id="settings" aria-labelledby="heading" hidden>
+    <h2 id="heading">Настройки</h2>
+    <nav aria-label="Разделы настроек">
+      <button data-section="appearance" data-icon="settings">Оформление</button>
+      <button data-section="search" data-icon="search">Поиск</button>
+      <button data-section="plugins" data-icon="plugin">Плагины</button>
+      <button data-section="updates" data-icon="download">Обновления</button>
+    </nav>
+    <div class="scroll">
+      <h2 id="sectionTitle"></h2>
+      <section id="appearance">
+        <h3>Положение вкладок</h3>
+        <div class="choices">
+          <button data-layout="tech" aria-label="Tech"><span class="sample"></span>Tech <small>Сверху</small></button>
+          <button data-layout="rail" aria-label="Rail"><span class="sample"></span>Rail <small>Слева</small></button>
+        </div>
+        <h3>Тема</h3>
+        <div class="choices">
+          <button data-theme="dark"><span class="swatch"></span>Тёмная</button>
+          <button data-theme="light"><span class="swatch"></span>Светлая</button>
+        </div>
+      </section>
+      <section id="searchOptionsPanel" hidden>
+        <h3>Поисковая система</h3>
+        <div class="choices engine-list"></div>
+        <p>Выбор действует в обеих строках во всех окнах этого профиля. Запрос отправляется только после подтверждения.</p>
+        <h3>Строка на новой вкладке</h3>
+        <div class="choices styles">
+          <button data-style="classic"><span></span>Классическая</button>
+          <button data-style="rounded"><span></span>Скруглённая</button>
+          <button data-style="minimal"><span></span>Минимальная</button>
+        </div>
+      </section>
+      <section id="plugins" hidden>
+        <div class="install">
+          <div><h3>Локальные плагины</h3><small>Файл JSON до 16 КиБ</small></div>
+          <button id="install" class="primary" data-icon="plus">Установить из файла</button>
+          <input type="file" id="file" accept=".json,application/json" hidden>
+        </div>
+        <div id="list"></div>
+      </section>
+      <section id="updates" hidden>
+        <h3>Axiom Lightning <span id="currentVersion"></span></h3>
+        <p id="updateStatus" role="status" aria-live="polite"></p>
+        <div class="actions">
+          <button id="checkUpdates" data-cmd="check_updates" disabled>Проверить обновления</button>
+          <button class="primary" id="downloadUpdate" data-cmd="download_update" hidden>Скачать</button>
+          <button class="primary" id="installUpdate" data-cmd="install_update" hidden>Установить и перезапустить</button>
+        </div>
+        <p id="lastCheck"></p>
+        <label><input id="autoUpdates" type="checkbox">Проверять обновления раз в сутки</label>
+        <p>Источник — GitHub Releases · REALLY-beep/Axiom-Lightning. Скачивание и установка требуют вашего подтверждения.</p>
+      </section>
+    </div>
+    <output id="feedback" role="status" hidden></output>
+  </section>
+    <div id="backdrop" hidden><span data-icon="globe"></span><span id="siteName"></span></div>
+  </main>
+
+  <dialog id="engines" aria-label="Выбор поисковой системы">
+    <div class="engine-list"></div>
+    <hr>
+    <button id="searchOptions" data-icon="settings">Настройки поиска</button>
+  </dialog>
+  <dialog id="menu" aria-label="Меню">
+    <button id="updateLink" data-section="updates" data-icon="download" hidden>Обновление доступно</button>
+    <button data-cmd="new_tab" data-icon="plus">Новая вкладка<kbd>Ctrl + T</kbd></button>
+    <button data-cmd="new_window" data-icon="window">Новое окно<kbd>Ctrl + N</kbd></button>
+    <hr>
+    <button data-cmd="preferences" data-icon="settings">Настройки</button>
+    <button data-section="plugins" data-icon="plugin">Плагины</button>
+  </dialog>
+  <dialog id="confirm" aria-labelledby="prompt">
+    <h2 id="prompt"></h2>
+    <p id="details"></p>
+    <ul id="permissions"></ul>
+    <div class="actions"><button data-close autofocus>Отмена</button><button id="accept" class="primary"></button></div>
+  </dialog>
+</body>
+</html>
