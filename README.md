@@ -1,6 +1,6 @@
-# Axiom Lightning Core 0.1.2
+# Axiom Lightning Core 0.1.3
 
-**[Скачать для Windows x64](https://github.com/REALLY-beep/Axiom-Lightning/releases/download/v0.1.2/Axiom-Lightning-Core-0.1.2-win-x64.zip)** · [Все выпуски](https://github.com/REALLY-beep/Axiom-Lightning/releases) · [Создание плагина](sdk/README.md)
+**[Скачать для Windows x64](https://github.com/REALLY-beep/Axiom-Lightning/releases/download/v0.1.3/Axiom-Lightning-Core-0.1.3-win-x64.zip)** · [Все выпуски](https://github.com/REALLY-beep/Axiom-Lightning/releases) · [Создание плагина](sdk/README.md)
 
 Компактный браузер для Windows x64 на Rust, Tao, Wry и Microsoft Edge WebView2. Основан на Axiom Personal 0.8.5. Условия MIT и авторство оригинала сохранены в LICENSE. Для обновлений используется отдельная подпись Lightning. Сертификата Windows Authenticode у приложения нет.
 
@@ -19,6 +19,8 @@
 Сборки 0.1.0 и 0.1.1 требуют однократной ручной замены EXE. Публикация новой версии описана в UPDATES.md в архиве исходников. Пользовательская сборка из исходников без заданного публичного ключа не обращается к GitHub за обновлениями.
 
 ## Поиск и настройки
+
+Нажмите на логотип Lightning в левом верхнем углу, чтобы открыть домашнюю страницу в новой вкладке. Текущая страница останется открытой. В светлой теме стартовая страница имеет мягкий кремовый фон. Меню браузера и выбор поисковика открываются поверх сайта.
 
 Нажмите на значок поисковика со стрелкой слева в адресной строке или в поле на новой вкладке. Доступны DuckDuckGo, Google, Яндекс и Bing. Выбор действует в обеих строках и сохраняется во всех окнах профиля. Введённый текст при смене поисковика остаётся в строке. Для отправки запроса нажмите Enter или стрелку справа от поля на новой вкладке.
 

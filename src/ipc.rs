@@ -9,6 +9,16 @@ use url::Url;
 
 pub const MAX_MESSAGE: usize = 64 * 1024;
 
+/// Logical coordinates relative to the site. A menu may start above the page.
+#[derive(Clone, Copy, Deserialize, PartialEq, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct PopupRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
@@ -18,7 +28,7 @@ pub enum Command {
         y: u32,
         width: u32,
         height: u32,
-        covered: bool,
+        popup: Option<PopupRect>,
     },
     Navigate {
         input: String,

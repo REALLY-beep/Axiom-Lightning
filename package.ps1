@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $exe = Get-Item -LiteralPath 'target/release/axiom-lightning.exe'
 $version = $exe.VersionInfo.ProductVersion
-if ($version -notmatch '^0\.1\.2(?:\.0)?$' -or $exe.VersionInfo.ProductName -ne 'Axiom Lightning') {
+if ($version -notmatch '^0\.1\.3(?:\.0)?$' -or $exe.VersionInfo.ProductName -ne 'Axiom Lightning') {
     throw "Unexpected product or release version ($version)"
 }
 $payload = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe.FullName))
@@ -40,7 +40,7 @@ foreach ($crate in $crates) {
     }
 }
 $null = New-Item -ItemType Directory -Path $Destination -Force
-$stem = 'Axiom-Lightning-Core-0.1.2'
+$stem = 'Axiom-Lightning-Core-0.1.3'
 $archive = Join-Path $Destination "$stem-win-x64.zip"
 $source = Join-Path $Destination "$stem-source.zip"
 Copy-Item -LiteralPath $exe.FullName -Destination $Destination -Force

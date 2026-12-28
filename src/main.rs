@@ -3,6 +3,7 @@
 
 mod browser;
 mod ipc;
+mod overlay;
 mod plugins;
 mod profile;
 mod security;
@@ -95,6 +96,7 @@ fn run() -> Result<()> {
                         | Command::Minimize
                         | Command::Plugin { .. }
                 ) | Message::Notice(_)
+                    | Message::DismissPopup
             );
             let handled = if matches!(msg, Message::Shell(Command::InstallUpdate)) {
                 browser.install_update(id, &profile)

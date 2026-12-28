@@ -33,10 +33,10 @@
       <path fill="#258ff0" d="M5 20 17 13q4-2 3 3l-10 6.5z"/>
     </symbol>
   </svg>
-  <div class="brand" data-drag>
+  <button class="brand" id="homeButton" aria-label="Домой" title="Домой" data-cmd="new_tab">
     <img src="./lightning.svg" width="24" height="24" alt="">
     <span>AXIOM<small>LIGHTNING</small></span>
-  </div>
+  </button>
   <nav id="strip" aria-label="Вкладки" data-drag>
     <div id="tabs" data-drag></div>
     <button data-icon="plus" data-cmd="new_tab" aria-label="Новая вкладка" title="Новая вкладка (Ctrl+T)"><span>Новая вкладка</span></button>
@@ -60,11 +60,9 @@
   </header>
   <main id="page">
     <section id="start">
-      <div class="meta"><span>Новая вкладка</span><time id="date"></time></div>
       <div class="stage">
         <div class="intro">
-          <h1>Поймай<br><span>свой темп.</span></h1>
-          <h1 class="pulse-lockup" style="display:var(--pulse-display,none)">
+          <h1 class="pulse-lockup">
             <svg class="pulse-grille" viewBox="0 0 353 206" aria-hidden="true">
               <defs>
                 <path id="pulse-arc" d="M90 9c-103 27-103 155 0 182h16c-103-27-103-155 0-182Z"/>
@@ -109,26 +107,8 @@
               <button type="submit" class="submit" data-icon="forward" aria-label="Найти" title="Найти (Enter)"></button>
             </form>
           </div>
-          <div id="shortcuts">
-            <button data-cmd="new_tab" data-icon="plus">Новая вкладка <kbd>Ctrl + T</kbd></button>
-            <button data-cmd="new_window" data-icon="window">Новое окно <kbd>Ctrl + N</kbd></button>
-          </div>
-          <section id="resume" hidden>
-            <h2>Открытые вкладки</h2>
-            <div id="sites"></div>
-          </section>
         </div>
-        <svg class="drawing" viewBox="0 0 360 440" fill="none" stroke="currentColor" aria-hidden="true">
-          <g opacity=".45">
-            <path d="M0 62H174L228 8M0 84H184L260 8M0 106H194L288 12M0 128H204L302 30"/>
-            <path d="M360 305H193L77 421M360 327H203L101 429M360 349H213L133 429M360 371H223L165 429"/>
-            <path d="M248 74L205 177H323L91 411" stroke-dasharray="3 6"/>
-          </g>
-          <path d="M261 14L22 268H142L69 431L333 157H198Z" stroke-width="2" stroke-linejoin="round"/>
-          <path d="M177 62L214 23M178 78L220 34M180 93L205 67M183 106L196 92" stroke-width="1.5"/>
-        </svg>
       </div>
-      <footer>AXIOM LIGHTNING<span>CORE v0.1</span></footer>
     </section>
   <section id="settings" aria-labelledby="heading" hidden>
     <h2 id="heading">Настройки</h2>
@@ -186,7 +166,6 @@
     </div>
     <output id="feedback" role="status" hidden></output>
   </section>
-    <div id="backdrop" hidden><span data-icon="globe"></span><span id="siteName"></span></div>
   </main>
 
   <dialog id="engines" aria-label="Выбор поисковой системы">

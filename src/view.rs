@@ -34,6 +34,7 @@ pub enum Message {
     Shell(Command),
     Update(crate::updates::Outcome),
     WakeNext,
+    DismissPopup,
     Shortcut(u64, Command),
     Title(u64, String),
     Load(u64, bool),

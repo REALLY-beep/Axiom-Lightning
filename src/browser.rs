@@ -48,6 +48,7 @@ impl Tab {
 /// Окно всегда содержит хотя бы одну вкладку. Порядок полей важен для Drop:
 /// сначала страницы и оболочка, затем родительское окно.
 pub struct Win {
+    overlay: Option<crate::overlay::Overlay>,
     tabs: Vec<Tab>,
     active: usize,
     next: u64,
@@ -97,6 +98,7 @@ impl Win {
         }
         let next = tabs.len() as u64 + 1;
         Ok(Self {
+            overlay: None,
             tabs,
             active,
             next,
@@ -132,6 +134,9 @@ impl Win {
     /// Удаляем только указанную вкладку. Отложенные события для закрытой
     /// страницы игнорируются благодаря неповторяемым в окне номерам.
     fn remove(&mut self, index: usize) {
+        if index == self.active {
+            self.overlay = None;
+        }
         self.tabs.remove(index);
         if self.active > index || self.active == self.tabs.len() {
             self.active = self.active.saturating_sub(1);
@@ -142,12 +147,14 @@ impl Win {
         self.shown == Some(id) && self.tabs[self.active].id == id
     }
 
-    /// Не поднимаем сайт поверх открытого меню. При смене вкладки сначала
-    /// убираем прежний WebView, даже если новый ещё не загрузился.
+    /// При смене вкладки сначала убираем прежний WebView.
     fn place(&mut self, focus: bool) {
         let tab = &self.tabs[self.active];
         let visible = tab.view.as_ref().zip(self.content);
         let next = visible.map(|_| tab.id);
+        if self.shown != next {
+            self.overlay = None;
+        }
         if let Some(previous) = self.shown
             && Some(previous) != next
             && let Some(view) = self
@@ -163,7 +170,7 @@ impl Win {
             if self.shown != next {
                 let _ = page.set_visible(true);
             }
-            if focus {
+            if focus && self.overlay.is_none() {
                 let _ = page.focus();
             }
         } else if focus || self.shown.is_some() {
@@ -381,6 +388,10 @@ impl Browser {
         let win = &mut self.wins[index];
         let cmd = match msg {
             Message::Shell(cmd) => cmd,
+            Message::DismissPopup => {
+                win.send(json!({"type":"dismiss_popup"}));
+                return Ok(false);
+            }
             // Не задерживать первый кадр оболочки и обработку клавиатуры
             // из-за серии URL из командной строки. Между событиями вкладки
             // можно закрыть — ищем их по номеру, не по позиции в списке.
@@ -467,7 +478,7 @@ impl Browser {
                 y,
                 width,
                 height,
-                covered,
+                popup,
             } => {
                 let size = win
                     .window
@@ -475,11 +486,33 @@ impl Browser {
                     .to_logical::<u32>(win.window.scale_factor());
                 let w = width.min(size.width.saturating_sub(x));
                 let h = height.min(size.height.saturating_sub(y));
-                win.content = (!covered && w > 0 && h > 0).then(|| Rect {
+                win.overlay = None;
+                win.content = (w > 0 && h > 0).then(|| Rect {
                     position: LogicalPosition::new(x as f64, y as f64).into(),
                     size: LogicalSize::new(w as f64, h as f64).into(),
                 });
                 win.place(false);
+                if let Some(rect) = popup
+                    && win.shown.is_some()
+                    && let Some(page) = &win.tabs[win.active].view
+                {
+                    match crate::overlay::Overlay::open(
+                        page,
+                        rect,
+                        win.window.scale_factor(),
+                        id,
+                        self.engine.proxy.clone(),
+                    ) {
+                        Ok(overlay) => {
+                            win.overlay = Some(overlay);
+                            let _ = win.ui.focus();
+                        }
+                        Err(_) => {
+                            win.send(json!({"type":"dismiss_popup"}));
+                            win.notice("Не удалось отобразить меню поверх страницы.");
+                        }
+                    }
+                }
                 return Ok(false);
             }
             Command::NewWindow => {

@@ -60,11 +60,16 @@ const tabTitle = tab => tab.title || tab.url || 'Новая вкладка';
 function layout() {
   const rect = page.getBoundingClientRect();
   const x = Math.round(rect.left), y = Math.round(rect.top);
+  const panel = [menu, engines, confirmDialog].find(dialog => dialog.open);
+  const box = panel?.getBoundingClientRect();
   const bounds = {
     x, y, width: Math.round(rect.right) - x, height: Math.round(rect.bottom) - y,
-    covered: covered(),
+    popup: box && active()?.url ? {
+      left: Math.floor(box.left) - x, top: Math.floor(box.top) - y,
+      right: Math.ceil(box.right) - x, bottom: Math.ceil(box.bottom) - y,
+    } : null,
   };
-  const key = JSON.stringify([state.active, bounds]);
+  const key = JSON.stringify([state.active, devicePixelRatio, bounds]);
   if (key !== lastRect) {
     lastRect = key;
     send('layout', bounds);
@@ -115,11 +120,13 @@ function renderSection(name) {
 }
 $('#menuButton').onclick = () => {
   menu.showModal();
+  $('#menuButton').setAttribute('aria-expanded', 'true');
   layout();
 };
 for (const dialog of [menu, confirmDialog, engines]) {
   dialog.addEventListener('close', () => {
     if (dialog === confirmDialog && !dialog.open) pending = null;
+    if (dialog === menu && !menu.open) $('#menuButton').setAttribute('aria-expanded', 'false');
     layout();
   });
   dialog.addEventListener('click', event => {
@@ -210,7 +217,7 @@ engines.onclose = () => {
   const input = engineAnchor.form.querySelector('input');
   engineAnchor.setAttribute('aria-expanded', 'false');
   engineAnchor = null;
-  if (!covered() && input.getClientRects().length) {
+  if (document.hasFocus() && !covered() && input.getClientRects().length) {
     input.focus({preventScroll:true});
     if (input === address && address.value === displayAddress()) address.select();
   }
@@ -350,28 +357,6 @@ $('#tabs').onwheel = event => {
   }
 };
 
-function domain(url) {
-  try { return new URL(url).hostname || url; }
-  catch { return url; }
-}
-function renderStart() {
-  const sites = state.tabs.filter(t => t.url && t.id !== state.active).slice(-3).reverse();
-  $('#resume').hidden = !sites.length;
-  $('#shortcuts').hidden = !!sites.length;
-  $('#sites').replaceChildren(...sites.map(tab => {
-    const b = element('button');
-    b.append(icon('globe'), element('bdi', tabTitle(tab)), element('small', domain(tab.url)), icon('forward'));
-    b.title = tab.url;
-    b.onclick = () => send('activate', {id:tab.id});
-    return b;
-  }));
-}
-function setDate() {
-  $('#date').textContent = new Date().toLocaleDateString('ru-RU',
-    {weekday:'long', day:'numeric', month:'long', year:'numeric'});
-}
-let dateTimer;
-
 const permissions = {
   'ui.toolbar': 'Добавлять кнопки на панель браузера',
   'ui.toast': 'Показывать уведомления в браузере',
@@ -477,13 +462,6 @@ function update(next) {
   const switched = old.active !== state.active || old.layout !== state.layout;
   root.dataset.layout = state.layout;
   root.dataset.theme = state.theme;
-  if (old.theme !== state.theme) {
-    clearInterval(dateTimer);
-    if (state.theme === 'light') {
-      setDate();
-      dateTimer = setInterval(setDate, 60000);
-    }
-  }
   if (old.search?.engine !== state.search.engine || old.search?.style !== state.search.style) {
     renderSearch(state.search);
   }
@@ -499,6 +477,7 @@ function update(next) {
   reload.title = tab.loading ? 'Остановить' : 'Обновить (F5)';
   reload.replaceChildren(icon(tab.loading ? 'x' : 'reload'));
   for (const b of document.querySelectorAll('header [data-cmd]')) b.disabled = !tab.url && !tab.loading;
+  if (old.active !== state.active && covered()) closePanels();
   if (old.active !== state.active || previous?.url !== tab.url && document.activeElement !== address) {
     address.value = displayAddress();
     query.value = '';
@@ -506,10 +485,7 @@ function update(next) {
   $('#start').hidden = !!tab.url || !!tab.preferences;
   settings.hidden = !tab.preferences;
   if (tab.preferences && previous?.preferences !== tab.preferences) renderSection(tab.preferences);
-  $('#backdrop').hidden = !tab.url || !covered();
-  $('#siteName').textContent = domain(tab.url);
   renderTabs(switched);
-  if (!tab.url && !tab.preferences && state.theme === 'light') renderStart();
   renderPlugins(old.plugins);
   layout();
   if (!tab.url && old.active !== state.active && !covered()) {
@@ -537,9 +513,14 @@ window.lightning = {
     if (message.type === 'state') update(message);
     else if (message.type === 'updates') renderUpdates(message);
     else if (message.type === 'notice') notice(message.text);
+    else if (message.type === 'dismiss_popup') closePanels();
     else if (message.type === 'focus_address') focusAddress();
   },
 };
-new ResizeObserver(layout).observe(page);
+const observer = new ResizeObserver(() => {
+  placeEngines();
+  layout();
+});
+for (const target of [page, menu, engines, confirmDialog]) observer.observe(target);
 window.addEventListener('resize', layout);
 send('ready');
