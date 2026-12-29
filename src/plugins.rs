@@ -1,11 +1,16 @@
 //! Lightning Plugin SDK 0.1. The host owns this registry and supplies a count
 //! for the calling window. Plugins are data and never receive host objects.
+#[cfg(feature = "adblock")]
+pub mod adblock;
 mod manifest;
 #[cfg(feature = "network-monitor")]
 pub mod network;
+#[cfg(feature = "skydive")]
+pub mod skydive;
 mod storage;
 #[cfg(test)]
 mod tests;
+pub mod tools;
 
 use std::path::{Path, PathBuf};
 
@@ -144,6 +149,8 @@ impl Entry {
 }
 
 pub struct Registry {
+    #[cfg(feature = "adblock")]
+    pub adblock: adblock::Plugin,
     #[cfg(feature = "network-monitor")]
     pub network: Option<network::Monitor>,
     directory: PathBuf,
@@ -169,6 +176,8 @@ impl Registry {
             }
         }
         Self {
+            #[cfg(feature = "adblock")]
+            adblock: adblock::Plugin::open(root),
             #[cfg(feature = "network-monitor")]
             network: None,
             directory,

@@ -5,7 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Axiom Lightning</title>
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./core.css">
   <script defer src="./app.js"></script>
+  <script defer src="./core.js"></script>
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -58,11 +60,30 @@
     <form id="omnibox">
       <button id="addressEngine" class="engine" type="button" aria-haspopup="dialog" aria-controls="engines" aria-expanded="false"></button>
       <input id="address" aria-label="Адрес и поиск" autocomplete="off" spellcheck="false" placeholder="Поиск или адрес сайта" dir="ltr">
+      <span id="pageActions" hidden>
+        <button type="button" id="installSite" data-icon="installSite" aria-label="Установить сайт как приложение"></button>
+        <button type="button" id="bookmarkToggle" data-icon="star" aria-label="Добавить закладку" aria-pressed="false"></button>
+      </span>
       <output id="message" role="status" hidden></output>
     </form>
     <div id="extensions"></div>
+    <button id="toolsButton" data-icon="tools" aria-label="Инструменты страницы" aria-haspopup="dialog" aria-controls="toolsPanel" hidden></button>
+    <button id="downloadsButton" data-icon="download" aria-label="Загрузки" aria-haspopup="dialog" aria-controls="downloadsPanel" hidden></button>
+    <button id="profileButton" aria-label="Профили" aria-haspopup="dialog" aria-controls="profilesPanel" hidden>
+      <span id="profileBadge"></span>
+      <span id="privateMark" hidden>Инкогнито</span>
+    </button>
     <button id="menuButton" data-icon="more" aria-label="Меню" aria-haspopup="dialog"></button>
   </header>
+  <nav id="bookmarksBar" aria-label="Панель закладок" hidden>
+    <button id="aiButton" data-icon="spark" aria-label="Вкладки ИИ" aria-haspopup="dialog" aria-expanded="false" aria-controls="aiPanel" aria-describedby="aiCount" hidden>
+      <span class="aiName">ИИ</span>
+      <span id="aiCount">0</span>
+    </button>
+    <span class="aiDivider" aria-hidden="true"></span>
+    <div id="pinnedSites"></div>
+    <button id="allBookmarks" data-icon="folder" aria-haspopup="dialog" aria-controls="bookmarksPanel">Все закладки</button>
+  </nav>
   <main id="page">
     <section id="start">
       <div class="stage">
@@ -112,6 +133,7 @@
               <button type="submit" class="submit" data-icon="forward" aria-label="Найти" title="Найти (Enter)"></button>
             </form>
           </div>
+          <p id="privateInfo" hidden>Инкогнито · Поисковые запросы и вкладки не сохраняются. Скачанные файлы останутся на диске.</p>
         </div>
       </div>
     </section>
@@ -154,12 +176,77 @@
           <label><input type="checkbox" id="networkToggle" aria-describedby="networkHint">Скорость сети</label>
           <p id="networkHint">Показывает HTTP(S)-трафик вкладок этого профиля. Приём измеряется по полученным данным. Отправка оценивается по размеру тела запроса в начале передачи.</p>
         </section>
-        <div class="install">
+        <section id="adblockPanel" hidden aria-label="AdBlock">
+          <div class="install">
+            <label><input type="checkbox" id="adblockToggle" aria-describedby="adblockHint">AdBlock</label>
+            <button id="adblockRefresh" data-icon="reload">Обновить статистику</button>
+          </div>
+          <p id="adblockHint">Фильтрует рекламные запросы и скрывает баннеры. После смены правил перезагрузите страницу сайта.</p>
+          <div class="actions">
+            <strong id="adblockStats" role="status"></strong>
+            <span id="adblockSkipped"></span>
+          </div>
+          <details>
+            <summary>Совпадения по правилам за этот запуск</summary>
+            <p>Считаются только заблокированные сетевые запросы во всех обычных окнах. Скрытые элементы страницы в число блокировок не входят.</p>
+            <div id="adblockRules"></div>
+          </details>
+          <label for="adblockExceptions">Исключения сайтов</label>
+          <p id="adblockHelp">Один домен в строке, без протокола и пути. Включает поддомены.</p>
+          <textarea id="adblockExceptions" rows="2" dir="ltr" spellcheck="false" placeholder="example.org" aria-describedby="adblockHelp"></textarea>
+          <div class="actions">
+            <button id="adblockSave" disabled>Сохранить исключения</button>
+            <output id="adblockState"></output>
+          </div>
+          <p id="adblockError" role="alert" hidden></p>
+        </section>
+        <section id="officialTools" aria-labelledby="toolsHeading" hidden>
+          <h3 id="toolsHeading">Инструменты страницы</h3>
+          <p>Включённые действия появятся на панели браузера в меню «Инструменты страницы».</p>
+          <div id="toolOptions"></div>
+        </section>
+        <div class="install" id="localInstall">
           <div><h3>Локальные плагины</h3><small>Файл JSON до 16 КиБ</small></div>
           <button id="install" class="primary" data-icon="plus">Установить из файла</button>
           <input type="file" id="file" accept=".json,application/json" hidden>
         </div>
         <div id="list"></div>
+        <section id="agentPanel" aria-labelledby="agentTitle" hidden>
+          <div class="install">
+            <h3 id="agentTitle">Управление через CLI и MCP</h3>
+            <button id="agentRefresh" data-icon="reload" data-cmd="agent_status">Обновить статус</button>
+          </div>
+          <p id="agentInfo">Агенты работают в фоновых окнах с отдельными профилями. Сохранение новых разрешений завершит активные сеансы.</p>
+          <form id="agentForm" aria-labelledby="agentTitle" autocomplete="off">
+            <label><input id="agentEnabled" type="checkbox" aria-describedby="agentInfo">Разрешить доступ агентам</label>
+            <label for="agentOrigins">Разрешённые сайты</label>
+            <p id="agentHint">До 32 адресов HTTPS, по одному в строке. Укажите точный домен без пути и параметров. HTTP доступен только для localhost, 127.0.0.1 и [::1].</p>
+            <textarea id="agentOrigins" rows="3" wrap="off" placeholder="https://example.org" dir="ltr" spellcheck="false" aria-describedby="agentHint agentError"></textarea>
+            <p id="agentError" role="alert" hidden></p>
+            <div class="agentPermissions" role="group" aria-label="Дополнительные разрешения">
+              <label><input id="agentInteract" type="checkbox">Нажатия и ввод текста</label>
+              <label><input id="agentCapture" type="checkbox">Снимки страниц</label>
+              <label><input id="agentDownloads" type="checkbox">Скачивание файлов</label>
+            </div>
+            <label><input id="agentConfirm" type="checkbox" checked>Запрашивать подтверждение каждого нажатия, ввода и скачивания</label>
+            <label id="agentPlugin" hidden><input id="agentPilot" type="checkbox">Плагин Skydive · сценарии до 16 шагов через CLI и MCP</label>
+            <div class="actions">
+              <button id="agentSave" class="primary" type="submit" disabled>Сохранить</button>
+              <button id="agentReset" type="button" hidden>Отменить</button>
+              <output id="agentStatus" role="status"></output>
+            </div>
+          </form>
+          <details id="agentConnection">
+            <summary>Подключение клиента MCP</summary>
+            <p>Укажите программу и аргументы в настройках клиента MCP. Вместо work можно указать имя своего сеанса.</p>
+            <dl>
+              <dt>Программа</dt><dd><code id="agentExe"></code></dd>
+              <dt>Аргументы</dt><dd><code id="agentArgs">agent --session work mcp</code></dd>
+            </dl>
+          </details>
+          <h3 id="agentSessionTitle">Сеансы агентов</h3>
+          <div id="agentSessions" aria-labelledby="agentSessionTitle"></div>
+        </section>
       </section>
       <section id="updates" hidden>
         <h3>Axiom Lightning <span id="currentVersion"></span></h3>
@@ -187,9 +274,67 @@
     <button id="updateLink" data-section="updates" data-icon="download" hidden>Обновление доступно</button>
     <button data-cmd="new_tab" data-icon="plus">Новая вкладка<kbd>Ctrl + T</kbd></button>
     <button data-cmd="new_window" data-icon="window">Новое окно<kbd>Ctrl + N</kbd></button>
+    <button id="incognitoButton" data-icon="private" hidden>Новое окно инкогнито</button>
+    <hr id="libraryDivider" hidden>
+    <button id="bookmarksButton" data-icon="star" aria-haspopup="dialog" aria-controls="bookmarksPanel" hidden>Закладки</button>
+    <button id="historyButton" data-icon="history" aria-haspopup="dialog" aria-controls="historyPanel" hidden>История поиска</button>
+    <button id="installFromMenu" data-icon="installSite" hidden>Установить сайт как приложение</button>
     <hr>
     <button data-cmd="preferences" data-icon="settings">Настройки</button>
     <button data-section="plugins" data-icon="plugin">Плагины</button>
+  </dialog>
+  <dialog id="aiPanel" class="corePanel" aria-labelledby="aiHeading">
+    <div class="panelTitle">
+      <h3 id="aiHeading">Вкладки ИИ</h3>
+      <button data-close id="closeAI" data-icon="x" aria-label="Закрыть панель ИИ"></button>
+    </div>
+    <div id="aiSessions"></div>
+    <button id="aiSettings" class="panelAction" data-icon="settings">Настройки ИИ</button>
+  </dialog>
+  <dialog id="bookmarksPanel" class="corePanel" aria-labelledby="bookmarkHeading">
+    <div class="panelTitle">
+      <h3 id="bookmarkHeading">Закладки</h3>
+      <button data-close id="closeBookmarks" data-icon="x" aria-label="Закрыть закладки"></button>
+    </div>
+    <label class="barOption"><input id="bookmarkBarToggle" type="checkbox">Показывать панель закладок</label>
+    <div class="panelRows" id="savedSites"></div>
+  </dialog>
+  <dialog id="historyPanel" class="corePanel" aria-labelledby="historyHeading">
+    <div class="panelTitle">
+      <h3 id="historyHeading">История поиска</h3>
+      <button data-close id="closeHistory" data-icon="x" aria-label="Закрыть историю"></button>
+    </div>
+    <div class="panelRows" id="historyRows"></div>
+    <button id="clearHistory" class="panelAction" data-icon="trash">Очистить историю поиска</button>
+  </dialog>
+  <dialog id="downloadsPanel" class="corePanel" aria-labelledby="downloadsHeading">
+    <div class="panelTitle">
+      <h3 id="downloadsHeading">Загрузки</h3>
+      <button data-close id="closeDownloads" data-icon="x" aria-label="Закрыть загрузки"></button>
+    </div>
+    <p id="downloadWarning" hidden>Файлы останутся на диске после закрытия окна инкогнито.</p>
+    <div class="panelRows" id="downloadRows"></div>
+    <button id="openDownloads" class="panelAction" data-icon="folder">Открыть папку загрузок</button>
+  </dialog>
+  <dialog id="profilesPanel" class="corePanel" aria-labelledby="profilesHeading">
+    <div class="panelTitle">
+      <h3 id="profilesHeading">Профили</h3>
+      <button data-close id="closeProfiles" data-icon="x" aria-label="Закрыть профили"></button>
+    </div>
+    <div class="panelRows" id="profileRows"></div>
+    <form id="newProfile" autocomplete="off">
+      <input id="profileName" maxlength="40" placeholder="Имя профиля" aria-label="Имя профиля" required>
+      <button type="submit" id="createProfile" data-icon="plus" disabled>Создать</button>
+    </form>
+    <button id="privateFromProfile" class="panelAction" data-icon="private">Новое окно инкогнито</button>
+  </dialog>
+  <dialog id="toolsPanel" class="corePanel" aria-labelledby="toolTitle">
+    <div class="panelTitle">
+      <h3 id="toolTitle">Инструменты страницы</h3>
+      <button data-close id="closeTools" data-icon="x" aria-label="Закрыть инструменты"></button>
+    </div>
+    <div class="panelRows" id="toolRows"></div>
+    <button id="manageTools" class="panelAction" data-icon="settings">Настроить плагины</button>
   </dialog>
   <dialog id="confirm" aria-labelledby="prompt">
     <h2 id="prompt"></h2>

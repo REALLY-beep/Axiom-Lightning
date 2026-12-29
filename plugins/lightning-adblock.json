@@ -1,0 +1,15 @@
+{
+  "id": "lightning.adblock",
+  "version": "1.0.0",
+  "domains": [
+    "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+    "adservice.google.com", "googletagservices.com", "ads.pubmatic.com",
+    "adnxs.com", "adform.net", "advertising.com",
+    "adsrvr.org", "rubiconproject.com",
+    "ads.yahoo.com", "amazon-adsystem.com", "ads.twitter.com",
+    "ads.linkedin.com", "ads.reddit.com", "ad.mail.ru", "an.yandex.ru"
+  ],
+  "paths": ["/ads/", "/adserver/", "/pagead/", "/adverts/", "/advertisements/"],
+  "hide": [".ad-banner", ".adsbygoogle", ".advertisement-banner", ".ad-slot", ".ad-container", "#ad-banner", "#ad-leaderboard"],
+  "youtubeHide": ["ytd-ad-slot-renderer", "ytd-display-ad-renderer", "ytd-promoted-sparkles-web-renderer", "ytd-in-feed-ad-layout-renderer", "ytd-companion-slot-renderer", "ytd-banner-promo-renderer", "ytd-action-companion-ad-renderer"]
+}

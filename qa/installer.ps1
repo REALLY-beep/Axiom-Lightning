@@ -1,0 +1,35 @@
+#requires -Version 7.2
+# Windows Installer administrative image only. No registration or shortcuts.
+param([Parameter(Mandatory)][string]$Destination)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$dest = (Get-Item -LiteralPath $Destination).FullName
+$msi = (Get-Item -LiteralPath "$dest/Axiom-Lightning-Setup-0.2.0-x64.msi").FullName
+$zip = (Get-Item -LiteralPath "$dest/Axiom-Lightning-Core-0.2.0-win-x64.zip").FullName
+$stage = (New-Item -ItemType Directory -Path "$root/target/test-msi-$([guid]::NewGuid().ToString('N'))").FullName
+$admin = Join-Path $stage 'image'
+$arguments = '/a "{0}" /qn /norestart TARGETDIR="{1}" /L*v "{2}"' -f $msi,$admin,"$stage/test.log"
+$process = Start-Process -FilePath "$env:SystemRoot/System32/msiexec.exe" -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+if ($process.ExitCode) { throw "Administrative image failed ($($process.ExitCode)). See $stage/test.log" }
+$apps = @(Get-ChildItem -LiteralPath $admin -Recurse -File -Filter axiom-lightning.exe)
+if ($apps.Count -ne 1) { throw 'Missing or duplicate installed EXE' }
+$bundle = $apps[0].Directory.FullName
+$archive = [IO.Compression.ZipFile]::OpenRead($zip)
+$checked = 0
+try {
+    foreach ($file in $archive.Entries) {
+        if (!$file.Name) { continue }
+        if (!$file.FullName.StartsWith('Axiom-Lightning/')) { throw 'Unexpected archive layout' }
+        $path = [IO.Path]::GetFullPath($file.FullName.Substring('Axiom-Lightning/'.Length),$bundle)
+        if (!$path.StartsWith($bundle+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected archive entry' }
+        $stream = $file.Open()
+        try {
+            if ((Get-FileHash -InputStream $stream).Hash -ne (Get-FileHash -LiteralPath $path).Hash) {
+                throw "Installer mismatch at $path"
+            }
+        } finally { $stream.Dispose() }
+        $checked++
+    }
+} finally { $archive.Dispose() }
+if ($checked -ne @(Get-ChildItem -LiteralPath $bundle -Recurse -File).Count) { throw 'Unexpected extra files' }
+Write-Output "PASS MSI administrative extraction. Verified $checked files against the portable ZIP."

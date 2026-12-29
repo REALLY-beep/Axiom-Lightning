@@ -23,6 +23,11 @@ pub struct PopupRect {
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Ready,
+    Core {
+        action: String,
+        #[serde(default)]
+        value: String,
+    },
     Layout {
         x: u32,
         y: u32,
@@ -67,6 +72,30 @@ pub enum Command {
         enabled: bool,
     },
     CheckUpdates,
+    #[cfg(feature = "adblock")]
+    AdblockStatus,
+    #[cfg(feature = "adblock")]
+    AdblockToggle {
+        enabled: bool,
+    },
+    #[cfg(feature = "adblock")]
+    AdblockExceptions {
+        exceptions: Vec<String>,
+    },
+    AgentStatus,
+    AiStatus,
+    AiTab {
+        session: String,
+        token: String,
+        tab: u64,
+        action: String,
+    },
+    AgentConfig {
+        policy: crate::agent::Policy,
+    },
+    AgentStop {
+        session: String,
+    },
     AutoUpdates {
         enabled: bool,
     },
@@ -94,7 +123,11 @@ pub fn parse(raw: &str) -> Option<Command> {
 
 /// Не отправляем ошибочные URL и логины в поисковик. У явных HTTP(S)
 /// проверяем исходный текст до нормализации в Url::parse.
+#[cfg(test)]
 pub fn address(input: &str, engine: SearchEngine) -> Option<String> {
+    resolve_input(input, engine).map(|(url, _)| url)
+}
+pub fn resolve_input(input: &str, engine: SearchEngine) -> Option<(String, bool)> {
     let text = input.trim();
     if text.is_empty() || text.chars().any(char::is_control) || text.contains('\\') {
         return None;
@@ -103,7 +136,7 @@ pub fn address(input: &str, engine: SearchEngine) -> Option<String> {
         if !security::valid_url(raw) {
             return None;
         }
-        Some(Url::parse(raw).ok()?.to_string())
+        Some((Url::parse(raw).ok()?.to_string(), false))
     };
     if text.contains("://") {
         return normalize(text);
@@ -131,7 +164,7 @@ pub fn address(input: &str, engine: SearchEngine) -> Option<String> {
     };
     let mut search = Url::parse(endpoint).ok()?;
     search.query_pairs_mut().append_pair(key, text);
-    Some(search.into())
+    Some((search.into(), true))
 }
 
 #[cfg(test)]

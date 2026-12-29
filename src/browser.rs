@@ -27,6 +27,8 @@ struct Tab {
     loading: bool,
     #[cfg(feature = "network-monitor")]
     traffic: Option<crate::traffic::Subscription>,
+    #[cfg(feature = "adblock")]
+    adblock: Option<crate::plugins::adblock::Subscription>,
     view: Option<WebView>,
 }
 
@@ -40,6 +42,8 @@ impl Tab {
             loading: false,
             #[cfg(feature = "network-monitor")]
             traffic: None,
+            #[cfg(feature = "adblock")]
+            adblock: None,
             view: None,
         }
     }
@@ -82,6 +86,7 @@ impl Win {
             .with_maximized(saved.maximized)
             .build(target)?;
         let ui = view::shell(&window, &mut engine.ctx, engine.proxy.clone())?;
+        let _ = crate::desktop::tray(&window, "Axiom Lightning · Нажмите для возврата");
         let mut tabs: Vec<_> = pages
             .into_iter()
             .enumerate()
@@ -128,7 +133,13 @@ impl Win {
             .network
             .as_ref()
             .and_then(|m| crate::traffic::Subscription::attach(&page, m.counters.clone()).ok());
+        #[cfg(feature = "adblock")]
+        let adblock = _plugins.adblock.attach(&page);
         page.load_url(&tab.url)?;
+        #[cfg(feature = "adblock")]
+        {
+            tab.adblock = adblock;
+        }
         #[cfg(feature = "network-monitor")]
         {
             tab.traffic = traffic;
@@ -244,6 +255,8 @@ struct Engine {
 }
 
 pub struct Browser {
+    library: crate::library::Library,
+    root: std::path::PathBuf,
     pub updater: updates::Updater,
     wins: Vec<Win>,
     engine: Engine,
@@ -259,11 +272,16 @@ impl Browser {
     pub fn new(
         target: &Target,
         proxy: Proxy,
-        root: &std::path::Path,
+        profile: &crate::profile::Profile,
         session: Session,
         urls: &[String],
     ) -> Result<Self> {
+        let root = &profile.root;
+        let library = crate::library::Library::open(profile)?;
+        view::configure(profile.private, library.enabled("dns"));
         let mut app = Self {
+            library,
+            root: root.to_owned(),
             updater: updates::Updater::new(session.updates.clone()),
             wins: Vec::new(),
             engine: Engine {
@@ -447,6 +465,20 @@ impl Browser {
         };
         let win = &mut self.wins[index];
         let cmd = match msg {
+            Message::Ai(data) => {
+                if !self.library.private {
+                    win.send(data);
+                }
+                return Ok(false);
+            }
+            Message::Download(name, status) => {
+                self.library.download(name, status);
+                let model = self.library.status();
+                for other in &self.wins {
+                    other.send(model.clone());
+                }
+                return Ok(false);
+            }
             Message::Shell(cmd) => cmd,
             Message::DismissPopup => {
                 win.send(json!({"type":"dismiss_popup"}));
@@ -489,7 +521,15 @@ impl Browser {
                 };
                 match msg {
                     Message::Title(_, title) => tab.title = title,
-                    Message::Load(_, started) => tab.loading = started,
+                    Message::Load(_, started) => {
+                        tab.loading = started;
+                        if !started
+                            && self.library.enabled("dark")
+                            && let Some(v) = &tab.view
+                        {
+                            let _ = crate::plugins::tools::set_dark(v, true);
+                        }
+                    }
                     _ => {}
                 }
                 if let Some(page) = &tab.view
@@ -506,7 +546,92 @@ impl Browser {
         let mut focus = false;
         let mut address = false;
         let mut notice = None;
+        if self.library.private
+            && matches!(
+                &cmd,
+                Command::AgentConfig { .. }
+                    | Command::AgentStatus
+                    | Command::AgentStop { .. }
+                    | Command::Plugin { .. }
+            )
+        {
+            return Ok(false);
+        }
         match cmd {
+            Command::AiStatus | Command::AiTab { .. } => {
+                if !self.library.private {
+                    use crate::agent::panel::{Action, refresh};
+                    let action = if let Command::AiTab {
+                        session,
+                        token,
+                        tab,
+                        action,
+                    } = cmd
+                    {
+                        Some(Action {
+                            session,
+                            token,
+                            tab,
+                            action,
+                        })
+                    } else {
+                        None
+                    };
+                    refresh(&self.root, self.engine.proxy.clone(), id, action);
+                }
+                return Ok(false);
+            }
+            Command::Core { action, value } => {
+                use crate::plugins::tools;
+                let tab = &win.tabs[win.active];
+                match action.as_str() {
+                    "history_panel" | "downloads_panel" => win.send(
+                        json!({"type":"core_panel","panel":action.trim_end_matches("_panel")}),
+                    ),
+                    "tool" => {
+                        ensure!(self.library.enabled(&value), "Сначала включите инструмент");
+                        let proxy = self.engine.proxy.clone();
+                        tools::set_notifier(move |text| {
+                            let _ = proxy.send_event((id, Message::Notice(text)));
+                        });
+                        let url = match tools::entry_url(&value) {
+                            Some(entry) => Some(entry.to_owned()),
+                            None => tools::invoke(
+                                &value,
+                                tab.view.as_ref().context("Откройте сайт")?,
+                                &tab.url,
+                                &crate::desktop::downloads()?,
+                            )?,
+                        };
+                        if let Some(url) = url {
+                            ensure!(security::valid_url(&url), "Некорректный адрес");
+                            win.add(SavedTab::new(&url, ""));
+                            win.open(win.active, &mut self.engine, &self.plugins)?;
+                            win.place(true);
+                            win.snapshot(self.layout, self.theme, self.search, &self.plugins);
+                        }
+                    }
+                    _ => {
+                        self.library.apply(&action, &value, &tab.title, &tab.url)?;
+                        if action == "install_site" {
+                            win.notice("Ярлык приложения создан на рабочем столе");
+                        }
+                        if action == "tool_toggle" && value == "dns" {
+                            win.notice("Перезапустите Lightning для изменения DNS");
+                        }
+                        let state = self.library.status();
+                        for other in &self.wins {
+                            if action == "tool_toggle" && value == "dark" {
+                                for page in other.tabs.iter().filter_map(|t| t.view.as_ref()) {
+                                    let _ = tools::set_dark(page, self.library.enabled("dark"));
+                                }
+                            }
+                            other.send(state.clone());
+                        }
+                    }
+                }
+                return Ok(false);
+            }
             Command::Ready => {
                 if !win.ready {
                     let _ = self.engine.proxy.send_event((id, Message::WakeNext));
@@ -516,6 +641,68 @@ impl Browser {
                 let _ = win.ui.focus();
                 win.snapshot(self.layout, self.theme, self.search, &self.plugins);
                 win.send(self.updater.state());
+                win.send(self.library.status());
+                if !self.library.private {
+                    win.send(crate::agent::status(&self.root));
+                    crate::agent::panel::refresh(&self.root, self.engine.proxy.clone(), id, None);
+                }
+                #[cfg(feature = "adblock")]
+                win.send(self.plugins.adblock.status());
+                return Ok(false);
+            }
+            #[cfg(feature = "adblock")]
+            Command::AdblockStatus => {
+                win.send(self.plugins.adblock.status());
+                return Ok(false);
+            }
+            #[cfg(feature = "adblock")]
+            Command::AdblockToggle { .. } | Command::AdblockExceptions { .. } => {
+                let plugin = &mut self.plugins.adblock;
+                let mut settings = plugin.settings.clone();
+                match cmd {
+                    Command::AdblockToggle { enabled } => settings.enabled = enabled,
+                    Command::AdblockExceptions { exceptions } => settings.exceptions = exceptions,
+                    _ => unreachable!(),
+                }
+                if let Err(e) = plugin.configure(&self.root, settings, true) {
+                    let mut status = plugin.status();
+                    status["error"] = json!(e.to_string());
+                    win.send(status);
+                    return Ok(false);
+                }
+                for other in &mut self.wins {
+                    for tab in &mut other.tabs {
+                        tab.adblock = None;
+                        tab.adblock = tab.view.as_ref().and_then(|v| plugin.attach(v));
+                    }
+                }
+                for other in &self.wins {
+                    other.send(plugin.status());
+                }
+                return Ok(false);
+            }
+            Command::AgentStatus => {
+                win.send(crate::agent::status(&self.root));
+                return Ok(false);
+            }
+            Command::AgentConfig { policy } => {
+                crate::agent::save(&self.root, policy)?;
+                win.notice("Настройки агента сохранены");
+                for other in &self.wins {
+                    other.send(crate::agent::status(&self.root));
+                    crate::agent::panel::refresh(
+                        &self.root,
+                        self.engine.proxy.clone(),
+                        other.window.id(),
+                        None,
+                    );
+                }
+                return Ok(false);
+            }
+            Command::AgentStop { session } => {
+                crate::agent::stop(&self.root, &session)?;
+                crate::agent::panel::refresh(&self.root, self.engine.proxy.clone(), id, None);
+                win.send(crate::agent::status(&self.root));
                 return Ok(false);
             }
             Command::CheckUpdates | Command::DownloadUpdate => {
@@ -626,8 +813,14 @@ impl Browser {
             }
             Command::CloseWindow => return Ok(self.close(index)),
             Command::Navigate { input } => {
-                let url = ipc::address(&input, self.search.engine)
+                let (url, searching) = ipc::resolve_input(&input, self.search.engine)
                     .context("Проверьте адрес. Поддерживаются HTTP и HTTPS без логина и пароля.")?;
+                if searching && !self.library.private {
+                    if self.library.search(&input).is_err() {
+                        win.notice("Не удалось сохранить запрос");
+                    }
+                    win.send(self.library.status());
+                }
                 let tab = &mut win.tabs[win.active];
                 if let Some(page) = &tab.view {
                     page.load_url(&url)?;

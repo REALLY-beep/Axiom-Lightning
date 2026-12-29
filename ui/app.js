@@ -10,6 +10,15 @@ const iconPaths = {
   globe: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M2 12h20M12 2c-6 4-6 16 0 20 6-4 6-16 0-20Z',
   search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6',
   plus: 'M4 12h16M12 4v16', x: 'M5 5l14 14M19 5 5 19',
+  star: 'M12 2.7l2.95 6 6.65.96-4.8 4.7 1.13 6.6L12 17.85l-5.93 3.1 1.13-6.6-4.8-4.7 6.65-.96z',
+  installSite: 'M12 3H3v14h18v-5M8 21h8M12 17v4M18 2v9m-4-4 4 4 4-4',
+  folder: 'M2.5 6a2 2 0 0 1 2-2H10l2.5 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2z',
+  history: 'M3 10a9 9 0 1 1 .9 6M3 4v6h6m3-3v5l3 2',
+  trash: 'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15m-8 4v7m4-7v7',
+  private: 'M2 11h20M5 11l2.7-8L12 5l4.3-2 2.7 8M10 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M14 17a3.5 3.5 0 1 1 7 0 3.5 3.5 0 1 1-7 0M10 17q2-2 4 0',
+  tools: 'M3 3h7v7H3zM3 14h7v7H3zM14 14h7v7h-7zM17.5 2v9M13 6.5h9',
+  spark: 'M10 3C9 10 8 11 2 12c6 1 7 2 8 9 1-7 2-8 8-9-6-1-7-2-8-9ZM19 1v6m-3-3h6m-2 12v4m-2-2h4',
+  check: 'M4 12l5 5L20 6',
   square: 'M4 4h16v16H4z', minus: 'M4 12h16', restore: 'M4 8h12v12H4zM8 8V4h12v12h-4',
   window: 'M2 4h20v16H2zM2 9h20',
   more: 'M4 11h1v2H4zM11.5 11h1v2h-1zM19 11h1v2h-1z',
@@ -53,14 +62,16 @@ let lastRect = '', noticeTimer;
 const send = (cmd, args = {}) => window.ipc.postMessage(JSON.stringify({cmd, ...args}));
 const plugin = (action, args) => send('plugin', {request: {action, ...args}});
 const active = () => state.tabs.find(t => t.id === state.active);
-const covered = () => menu.open || confirmDialog.open || engines.open;
+const panels = [...document.querySelectorAll('dialog')];
+const covered = () => panels.some(dialog => dialog.open);
 const displayAddress = () => active()?.preferences ? 'about:preferences' : active()?.url || '';
 const tabTitle = tab => tab.title || tab.url || 'Новая вкладка';
 
 function layout() {
+  if ($('#aiPanel').open) aiTabs.position();
   const rect = page.getBoundingClientRect();
   const x = Math.round(rect.left), y = Math.round(rect.top);
-  const panel = [menu, engines, confirmDialog].find(dialog => dialog.open);
+  const panel = panels.find(dialog => dialog.open);
   const box = panel?.getBoundingClientRect();
   const bounds = {
     x, y, width: Math.round(rect.right) - x, height: Math.round(rect.bottom) - y,
@@ -92,9 +103,7 @@ $('#message').onclick = dismissNotice;
 
 function closePanels() {
   pending = null;
-  engines.close();
-  confirmDialog.close();
-  menu.close();
+  for (const panel of panels) if (panel.open) panel.close();
   layout();
 }
 function focusAddress() {
@@ -117,13 +126,17 @@ function renderSection(name) {
     if (selected) $('#sectionTitle').textContent = button.textContent;
   }
   $('.scroll').scrollTop = 0;
+  if (name === 'plugins') {
+    send('agent_status');
+    if (!$('#adblockPanel').hidden) send('adblock_status');
+  }
 }
 $('#menuButton').onclick = () => {
   menu.showModal();
   $('#menuButton').setAttribute('aria-expanded', 'true');
   layout();
 };
-for (const dialog of [menu, confirmDialog, engines]) {
+for (const dialog of panels) {
   dialog.addEventListener('close', () => {
     if (dialog === confirmDialog && !dialog.open) pending = null;
     if (dialog === menu && !menu.open) $('#menuButton').setAttribute('aria-expanded', 'false');
@@ -459,6 +472,157 @@ function renderNetworkMonitor(previous) {
 }
 networkToggle.onchange = () => send('network_monitor', {enabled: networkToggle.checked});
 
+const adToggle = $('#adblockToggle'), adSites = $('#adblockExceptions'), adSave = $('#adblockSave');
+let adSaved = '', adPending = null;
+adToggle.onchange = () => send('adblock_toggle', {enabled:adToggle.checked});
+$('#adblockRefresh').onclick = () => send('adblock_status');
+adSites.oninput = () => { adSave.disabled = adSaved === adSites.value; };
+adSave.onclick = () => {
+  const exceptions = adSites.value.split('\n').map(line => line.trim()).filter(Boolean);
+  if (exceptions.length > 128 || exceptions.some(site => site.length > 253)) {
+    $('#adblockError').hidden = false;
+    $('#adblockError').textContent = 'До 128 доменов по 253 символа.';
+    return;
+  }
+  adPending = adSites.value;
+  send('adblock_exceptions', {exceptions});
+};
+function renderAdblock({settings,version,blocked,excepted,byRule,error,errors}) {
+  $('#adblockPanel').hidden = false;
+  adToggle.checked = settings.enabled;
+  const replace = adSites.value === adSaved || (!error && adSites.value === adPending);
+  adSaved = settings.exceptions.join('\n');
+  adPending = null;
+  if (replace) adSites.value = adSaved;
+  adSave.disabled = adSites.value === adSaved;
+  $('#adblockStats').textContent = 'Заблокировано запросов: ' + blocked;
+  $('#adblockSkipped').textContent = 'Пропущено по исключениям: ' + excepted;
+  $('#adblockState').textContent = settings.enabled ? 'Включён · правила ' + version : 'Выключен';
+  $('#adblockError').hidden = !error && !errors;
+  $('#adblockError').textContent = error || (errors ? 'Ошибки фильтра за этот запуск: ' + errors : '');
+  const rows = Object.entries(byRule).sort((a,b) => b[1] - a[1]);
+  $('#adblockRules').replaceChildren(...rows.map(([rule, count]) => element('div', rule + ' · ' + count)));
+  if (!rows.length) $('#adblockRules').textContent = 'Пока нет блокировок';
+}
+
+const agentForm = $('#agentForm'), agentOrigins = $('#agentOrigins');
+const agentFlags = {
+  enabled: $('#agentEnabled'), interact: $('#agentInteract'), capture: $('#agentCapture'),
+  downloads: $('#agentDownloads'), pilot: $('#agentPilot'), confirm: $('#agentConfirm'),
+};
+let agentPolicy = null;
+function agentDraft() {
+  const origins = agentOrigins.value.split('\n').map(line => line.trim()).filter(Boolean);
+  const flags = Object.fromEntries(Object.entries(agentFlags).map(([key, box]) => [key, box.checked]));
+  return {...flags, origins};
+}
+function agentChanged() {
+  if (!agentPolicy) return false;
+  const draft = agentDraft();
+  return Object.keys(agentFlags).some(key => draft[key] !== agentPolicy[key]) ||
+    draft.origins.join('\n') !== agentPolicy.origins.join('\n');
+}
+function updateAgentButtons() {
+  const dirty = agentChanged();
+  $('#agentReset').hidden = $('#agentSave').disabled = !dirty;
+  const status = agentPolicy.enabled ? 'Доступ включён' : 'Доступ отключён';
+  $('#agentStatus').textContent = dirty ? status + ' · Есть несохранённые изменения' : status;
+}
+function restoreAgentPolicy() {
+  for (const [key, box] of Object.entries(agentFlags)) box.checked = agentPolicy[key];
+  agentOrigins.value = agentPolicy.origins.join('\n');
+  agentOrigins.removeAttribute('aria-invalid');
+  $('#agentError').hidden = true;
+  updateAgentButtons();
+}
+agentForm.oninput = event => {
+  if (event.target === agentOrigins || event.target === agentFlags.enabled) {
+    agentOrigins.removeAttribute('aria-invalid');
+    $('#agentError').hidden = true;
+  }
+  updateAgentButtons();
+};
+$('#agentReset').onclick = () => {
+  restoreAgentPolicy();
+  agentFlags.enabled.focus();
+};
+function validAgentOrigin(value) {
+  // Reject paths, credentials and wildcards before URL can silently normalize them.
+  if (!/^https?:\/\/[^\s/?#@*\\]+\/?$/i.test(value)) return false;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.replace(/\.+$/, '');
+    if (!host || host === 'lightning.localhost' || host.includes('*') || url.origin.length > 1024) return false;
+    return url.protocol === 'https:' ||
+      /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/i.test(value);
+  } catch {
+    return false;
+  }
+}
+agentForm.onsubmit = event => {
+  event.preventDefault();
+  if (!agentChanged()) return;
+  const policy = agentDraft();
+  const invalid = policy.origins.findIndex(value => !validAgentOrigin(value));
+  let error;
+  if (invalid >= 0) error = 'Проверьте адрес № ' + (invalid + 1) + '. Пример допустимого адреса — https://example.org';
+  else if (policy.origins.length > 32) error = 'Оставьте не более 32 адресов.';
+  else if (policy.enabled && !policy.origins.length) error = 'Добавьте хотя бы один разрешённый сайт.';
+  if (error) {
+    $('#agentError').textContent = error;
+    $('#agentError').hidden = false;
+    agentOrigins.setAttribute('aria-invalid', 'true');
+    agentOrigins.focus();
+    return;
+  }
+  policy.origins = [...new Set(policy.origins.map(value => new URL(value).origin))].sort();
+  agentOrigins.value = policy.origins.join('\n');
+  send('agent_config', {policy});
+};
+function renderAgentSessions(sessions) {
+  const list = $('#agentSessions');
+  const expanded = new Set([...list.querySelectorAll('details[open]')].map(node => node.dataset.session));
+  const focused = list.contains(document.activeElement);
+  list.replaceChildren();
+  if (!sessions.length) list.append(element('p', 'Сеансов пока нет'));
+  for (const {name, running, log} of sessions) {
+    const row = element('div'), details = element('details');
+    row.className = 'install';
+    details.dataset.session = name;
+    details.open = expanded.has(name);
+    const summary = element('summary', name + (running ? ' · Активен' : ' · Остановлен'));
+    summary.append(element('span', ' · Журнал'));
+    details.append(summary);
+    if (running) {
+      const stop = element('button', 'Остановить');
+      stop.className = 'agentStop';
+      stop.ariaLabel = 'Остановить сеанс ' + name;
+      stop.onclick = () => send('agent_stop', {session: name});
+      row.append(stop);
+    }
+    row.prepend(details);
+    const lines = element('pre', log.length ? log.join('\n') : 'Журнал пуст');
+    lines.tabIndex = 0;
+    details.append(lines);
+    list.append(row);
+  }
+  if (focused) (list.querySelector('summary') || $('#agentRefresh')).focus({preventScroll:true});
+}
+function renderAgent({policy, sessions, exe, hasPilot}) {
+  const preserve = agentChanged();
+  agentPolicy = hasPilot ? policy : {...policy, pilot: false};
+  $('#agentPanel').hidden = false;
+  $('#agentPlugin').hidden = !hasPilot;
+  $('#agentExe').textContent = exe || 'Не удалось определить путь к программе';
+  if (!preserve) restoreAgentPolicy();
+  else {
+    if (!hasPilot) agentFlags.pilot.checked = false;
+    updateAgentButtons();
+  }
+  renderAgentSessions(sessions);
+  aiTabs.focusSettings();
+}
+
 function renderPlugins(previous) {
   if (JSON.stringify(previous.map(identity)) !== JSON.stringify(state.plugins.map(identity))) {
     const list = $('#list');
@@ -520,11 +684,13 @@ function update(next) {
   if (tab.preferences && previous?.preferences !== tab.preferences) renderSection(tab.preferences);
   renderTabs(switched);
   renderPlugins(old.plugins);
+  coreUi.syncPage();
   layout();
   if (!tab.url && old.active !== state.active && !covered()) {
     const field = tab.preferences ? settings.querySelector('[aria-pressed=true][data-section]') : query;
     field.focus({preventScroll:true});
   }
+  aiTabs.focusSettings();
 }
 
 $('#autoUpdates').onchange = event => send('auto_updates', {enabled:event.target.checked});
@@ -544,6 +710,11 @@ function renderUpdates(info) {
 window.lightning = {
   receive(message) {
     if (message.type === 'state') update(message);
+    else if (message.type === 'core') coreUi.update(message);
+    else if (message.type === 'ai_tabs') aiTabs.receive(message);
+    else if (message.type === 'core_panel') coreUi.open(message.panel);
+    else if (message.type === 'agent') renderAgent(message);
+    else if (message.type === 'adblock') renderAdblock(message);
     else if (message.type === 'network' && state.networkMonitor === true) renderRates(message);
     else if (message.type === 'updates') renderUpdates(message);
     else if (message.type === 'notice') notice(message.text);
@@ -555,6 +726,7 @@ const observer = new ResizeObserver(() => {
   placeEngines();
   layout();
 });
-for (const target of [page, menu, engines, confirmDialog]) observer.observe(target);
+for (const target of [page, ...panels]) observer.observe(target);
 window.addEventListener('resize', layout);
-send('ready');
+// Wait for all deferred shell modules before requesting the initial state.
+window.addEventListener('DOMContentLoaded', () => send('ready'), {once:true});

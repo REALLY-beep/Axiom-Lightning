@@ -1,7 +1,11 @@
 /target/
 /dist/
-/qa/
-/bench/
+/qa/*/
+/qa/*.json
+/qa/*.png
+/bench/*.json
+/bench/*/
+/_archive/
 /design-choices/
 /.build-cache/
 .env*

@@ -33,6 +33,21 @@ use windows_core::{Owned, PWSTR};
 use super::{MAX_EXE, newer, signature};
 
 const APPLY: &str = "--lightning-apply-update";
+const RESTART_ID: &str = "LIGHTNING_RESTART_PROFILE_ID";
+
+// Preserve the catalog root as well as the profile. Treating profiles/<id>
+// as a new default would hide the user's other profiles after an upgrade.
+fn restart_id<'a>(base: &Path, selected: &'a Path) -> Result<Option<&'a str>> {
+    if selected == base {
+        return Ok(None);
+    }
+    let id = selected
+        .strip_prefix(base.join("profiles"))?
+        .to_str()
+        .filter(|s| crate::library::valid_id(s))
+        .context("Недопустимый профиль перезапуска")?;
+    Ok(Some(id))
+}
 
 fn validate(exe: &[u8], version: &str, sig: &[u8]) -> Result<()> {
     ensure!(
@@ -144,12 +159,15 @@ fn backup(target: &Path, bytes: &[u8]) -> Result<(PathBuf, File)> {
 /// Вызывается после подтверждения и сохранения сессии. После успеха хост должен выйти.
 pub fn launch(exe: &[u8], version: &str, signature: &[u8], profile: &Path) -> Result<()> {
     validate(exe, version, signature)?;
+    let base = crate::profile::Profile::location()?;
+    let id = restart_id(&base, profile)?;
     let target = env::current_exe()?;
     let host = pinned(&target)?;
     let (helper, _guard) = backup(&target, &contents(&host)?)?;
     let mut child = Command::new(helper)
         .arg(APPLY)
-        .env("LIGHTNING_PROFILE", std::path::absolute(profile)?)
+        .env("LIGHTNING_PROFILE", std::path::absolute(base)?)
+        .env(RESTART_ID, id.unwrap_or_default())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -323,7 +341,14 @@ pub fn run_if_helper() -> Result<bool> {
     wait_for_shutdown(*parent)?;
     drop(current);
     apply(&target, staged, &old, &new, |exe| {
-        Command::new(exe)
+        let mut restart = Command::new(exe);
+        if let Ok(id) = env::var(RESTART_ID)
+            && crate::library::valid_id(&id)
+        {
+            restart.args(["--profile-id", &id]);
+        }
+        restart
+            .env_remove(RESTART_ID)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .spawn()
@@ -335,6 +360,17 @@ pub fn run_if_helper() -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_retains_catalog_and_selected_profile() -> Result<()> {
+        let base = Path::new("test-profile");
+        let id = "1234567890abcdef1234567890abcdef";
+        assert_eq!(restart_id(base, base)?, None);
+        assert_eq!(restart_id(base, &base.join("profiles").join(id))?, Some(id));
+        assert!(restart_id(base, &base.join("private").join(id)).is_err());
+        assert!(restart_id(base, &base.join("profiles/other")).is_err());
+        Ok(())
+    }
     #[test]
     fn failed_start_restores_original_and_restarts_it() -> Result<()> {
         let dir = tempfile::tempdir()?;

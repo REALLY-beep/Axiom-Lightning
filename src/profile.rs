@@ -15,18 +15,28 @@ const MAX_SESSION: u64 = 32 << 20;
 
 pub struct Profile {
     pub root: PathBuf,
+    pub private: bool,
+    pub name: String,
     // Система освободит замок даже при нештатном завершении.
     _lock: File,
 }
 
 impl Profile {
     pub fn resolve() -> Result<Self> {
+        let (path, name, private) = crate::library::selection()?;
+        let mut p = Self::open(path)?;
+        p.name = name;
+        p.private = private;
+        Ok(p)
+    }
+
+    pub fn location() -> Result<PathBuf> {
         let root = match env::var_os("LIGHTNING_PROFILE").filter(|s| !s.is_empty()) {
             Some(path) => PathBuf::from(path),
             None => PathBuf::from(env::var_os("LOCALAPPDATA").context("Нет LOCALAPPDATA")?)
                 .join("AxiomLightning/Core/Default"),
         };
-        Self::open(root)
+        Ok(root)
     }
 
     fn open(root: PathBuf) -> Result<Self> {
@@ -44,7 +54,12 @@ impl Profile {
             ),
             Err(TryLockError::Error(err)) => return Err(err.into()),
         }
-        let profile = Self { root, _lock: file };
+        let profile = Self {
+            root,
+            _lock: file,
+            private: false,
+            name: "Default".into(),
+        };
         profile.clear_ready();
         Ok(profile)
     }
@@ -78,12 +93,15 @@ impl Profile {
     }
 
     pub fn save(&self, session: &Session) -> Result<()> {
+        if self.private {
+            return Ok(());
+        }
         write_json(&self.root.join("session.json"), session)
     }
 }
 
 /// Как в storage::write_bytes, сбрасываем данные на диск до подмены рабочего файла.
-fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     let tmp = path.with_extension("json.tmp");
     let _ = fs::remove_file(&tmp);
     let mut file = File::create_new(&tmp)?;

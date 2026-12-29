@@ -1,0 +1,20 @@
+{
+  "api_version": "0.1",
+  "id": "rhythm",
+  "name": "Ритм работы",
+  "version": "1.0.0",
+  "permissions": ["ui.toolbar", "ui.toast", "tabs.count", "ui.badge"],
+  "commands": [
+    {"id": "window", "action": "toast_count", "text": "Открыто"},
+    {"id": "priority", "action": "toast", "text": "Закончи одно дело"}
+  ],
+  "ui": {
+    "toolbar": [
+      {"command": "window", "label": "Окно"},
+      {"command": "priority", "label": "Приоритет"}
+    ]
+  },
+  "events": [
+    {"event": "tabs.count_changed", "action": "set_badge", "command": "window"}
+  ]
+}

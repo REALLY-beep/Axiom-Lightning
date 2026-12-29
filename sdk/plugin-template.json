@@ -1,0 +1,25 @@
+{
+  "api_version": "0.1",
+  "id": "pause-note",
+  "name": "Минутка отдыха",
+  "version": "1.0.0",
+  "permissions": [
+    "ui.toolbar",
+    "ui.toast"
+  ],
+  "commands": [
+    {
+      "id": "remind",
+      "action": "toast",
+      "text": "Посмотрите вдаль и расслабьте плечи"
+    }
+  ],
+  "ui": {
+    "toolbar": [
+      {
+        "command": "remind",
+        "label": "Пауза"
+      }
+    ]
+  }
+}

@@ -1,0 +1,194 @@
+/* Browser controls. The bookmarks strip has its own grid row so the child
+   WebView's bounds track it when the strip appears, disappears or moves. */
+body:has(#bookmarksBar:not([hidden])) {
+  grid-template-rows:44px 44px 33px minmax(0,1fr);
+  grid-template-areas:"brand strip windows" "tools tools tools" "saved saved saved" "page page page";
+}
+[data-layout=rail] body:has(#bookmarksBar:not([hidden])) {
+  grid-template-rows:46px 33px minmax(0,1fr);
+  grid-template-areas:"brand tools windows" "strip saved saved" "strip page page";
+}
+@media (max-width:740px) {
+  [data-layout=rail] body:has(#netMonitor:not([hidden])):has(#bookmarksBar:not([hidden])) {
+    grid-template-areas:"brand tools tools windows" "strip strip saved saved" "strip strip page page";
+  }
+}
+#bookmarksBar {
+  grid-area:saved;
+  display:flex;
+  align-items:center;
+  gap:6px;
+  min-width:0;
+  padding:2px 9px 3px;
+  background:var(--shell);
+  border-bottom:1px solid var(--line);
+  box-shadow:inset 0 1px #ffffff09;
+}
+#pinnedSites { display:flex; flex:1; min-width:0; overflow:auto hidden; scrollbar-width:none; gap:2px }
+#bookmarksBar button { font-size:12px; gap:7px; height:26px; padding:0 7px; max-width:185px }
+#allBookmarks { color:var(--muted); position:relative }
+#allBookmarks::before {
+  content:""; position:absolute; left:-3px; top:5px; height:16px; width:1px; background:var(--line)
+}
+#allBookmarks .icon { width:15px; height:15px }
+#pinnedSites:empty::before { content:"Мои закладки"; padding-left:6px; color:var(--subtle); font-size:12px }
+.aiDivider { flex:none; width:1px; height:17px; margin-inline:3px 0; background:var(--line) }
+#aiButton, #bookmarksBar #aiButton {
+  height:24px; min-width:0; gap:6px; padding:0 4px 0 7px; border-radius:6px;
+  font-size:12px; font-weight:600; color:var(--text);
+  background:var(--key); box-shadow:var(--key-shadow);
+}
+#aiButton .spark { width:16px; height:16px; color:var(--accent); stroke-width:1.85 }
+#aiButton:is(:hover,[aria-expanded=true]), #bookmarksBar #aiButton:is(:hover,[aria-expanded=true]) {
+  background:var(--key-hover);
+}
+#aiButton[aria-expanded=true] { outline:1px solid var(--accent) }
+#aiCount {
+  padding:0 4px; min-width:17px; height:17px; border-radius:4px; font-variant-numeric:tabular-nums;
+  font-size:11px; line-height:17px; color:var(--muted); background:var(--address-bg);
+}
+#aiButton.hasTabs #aiCount { color:var(--pulse-ink); background:var(--orange) }
+#aiPanel.corePanel { right:auto; width:min(376px,calc(100vw - 16px)) }
+#aiHeading { padding-left:1px }
+#aiSessions {
+  border-block:1px solid var(--line); overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+  max-height:min(475px,calc(100dvh - var(--panel-top) - 106px));
+}
+#aiSessions p { margin:12px 10px; color:var(--muted); line-height:1.5 }
+#aiSessions section { padding:4px 0 6px }
+#aiSessions section + section { border-top:1px solid var(--line) }
+.aiSessionTitle, .aiRow { display:flex; align-items:center; gap:4px }
+.aiSessionTitle { justify-content:space-between; margin-bottom:3px; padding-left:10px }
+.aiSessionTitle bdi { font:600 12px var(--mono); color:var(--muted) }
+.aiSessionTitle button { height:27px; color:var(--muted); font-size:12px }
+.aiRow button:first-child { flex:1; justify-content:start; height:46px; padding-inline:10px; min-width:0 }
+.aiRow span { text-align:left; min-width:0 }
+.aiRow .icon { color:var(--muted); width:16px; height:16px }
+.aiRow [aria-current=true] { background:var(--hover); box-shadow:inset 3px 0 var(--orange) }
+.aiRow [aria-current=true] .icon { color:var(--accent) }
+.aiRow button:last-child .icon { width:14px; height:14px }
+.aiSessionTitle button:hover, .aiRow button:last-child:hover .icon { color:var(--accent) }
+@container toolbar (max-width:650px) {
+  header #aiButton .aiName { display:none }
+  header #aiButton { padding-inline:4px; gap:3px }
+}
+@container toolbar (max-width:455px) {
+  header #aiButton { position:relative; padding:0 5px; margin-right:3px }
+  header #aiCount { position:absolute; right:-4px; top:-4px; min-width:12px; height:12px; padding-inline:2px; font-size:10px; line-height:12px }
+}
+.siteBadge {
+  width:16px;
+  height:16px;
+  display:inline-grid;
+  place-items:center;
+  font:700 10px/1 'Segoe UI',sans-serif;
+  background:hsl(var(--badge-hue) 46% 42%);
+  color:white;
+  border-radius:5px;
+  box-shadow:inset 0 1px #fff4,inset 0 -1px #0002;
+  flex:none;
+}
+#pageActions { display:flex; gap:1px; margin-right:-7px }
+#pageActions button { height:25px; width:26px; min-width:26px; padding:0; color:var(--muted) }
+#pageActions button:hover { color:var(--text); background:var(--line) }
+#pageActions #bookmarkToggle[aria-pressed=true] { color:var(--accent) }
+#bookmarkToggle[aria-pressed=true] .icon { fill:currentColor }
+#profileButton, #toolsButton, #downloadsButton { padding-inline:5px; min-width:29px; height:29px; color:var(--text) }
+#profileBadge, #privateMark { display:flex; align-items:center; gap:6px }
+#profileBadge .siteBadge { width:21px; height:21px; font-size:12px; border-radius:50% }
+#privateMark { padding:4px 8px; border-radius:18px; color:var(--text); background:var(--address-bg); font-size:12px }
+#privateInfo { margin:26px auto 0; max-width:50ch; text-align:center; color:var(--muted) }
+[data-private] :is(#agentPanel,#officialTools,#extensions,#list,#localInstall,#profileBadge) { display:none }
+#extensions:empty { display:none }
+#menu, .corePanel { --panel-top:86px; max-height:calc(100dvh - var(--panel-top) - 8px); overflow-y:auto; scrollbar-width:thin }
+[data-layout=rail] :is(#menu,.corePanel) { --panel-top:44px }
+#menu { width:279px }
+#menu:has(#incognitoButton:not([hidden])) button { height:33px }
+.corePanel {
+  margin:0;
+  inset:var(--panel-top) 10px auto auto;
+  width:min(352px, calc(100vw - 20px));
+  padding:6px;
+  box-shadow:inset 0 1px #ffffff0c,0 14px 36px var(--dialog-shadow);
+}
+.corePanel::backdrop { background:transparent }
+[data-layout=rail] .corePanel { right:calc(148px + var(--monitor-slot)) }
+@media (max-width:970px) {
+  [data-layout=rail] .corePanel { right:min(calc(129px + var(--monitor-slot)), calc(100vw - 362px)) }
+}
+@media (max-height:500px) {
+  #menu:has(#incognitoButton:not([hidden])) button { height:29px }
+}
+.panelTitle { display:flex; align-items:center; justify-content:space-between; padding:1px 0 5px 10px }
+.panelTitle button { color:var(--muted) }
+.panelTitle .icon { width:15px; height:15px }
+.barOption { display:flex; align-items:center; padding:4px 11px 11px; gap:9px; cursor:pointer }
+.barOption input,#toolOptions input { margin:0; width:16px; height:16px; cursor:pointer; accent-color:var(--accent) }
+.barOption input:focus-visible,#toolOptions input:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+.panelRows {
+  padding-block:5px;
+  max-height:min(390px,calc(100dvh - var(--panel-top) - 177px));
+  overflow:auto;
+  scrollbar-width:thin;
+  border-top:1px solid var(--line);
+}
+.panelRows .icon, .panelAction .icon { color:var(--muted) }
+.panelRows > button, .savedRow button:first-child, .fileRow, .panelAction {
+  width:100%;
+  display:flex;
+  align-items:center;
+  justify-content:flex-start;
+  gap:11px;
+  height:36px;
+  padding-inline:10px;
+}
+.savedRow { display:flex; gap:3px; align-items:center }
+.savedRow button:first-child { flex:1; min-width:0; height:46px }
+.savedRow button:last-child { color:var(--muted) }
+.savedRow button:last-child .icon { height:14px; width:14px }
+.savedRow span, .fileRow span { min-width:0; text-align:left }
+.corePanel bdi, .corePanel small { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.corePanel small, #toolOptions small { margin-top:2px; font:12px/1.3 'Segoe UI',sans-serif }
+#profileRows [aria-pressed=true] { background:var(--hover) }
+#profileRows .check { margin-left:auto; color:var(--accent) }
+#profileRows .siteBadge { border-radius:50%; width:21px; height:21px; font-size:12px }
+#newProfile { margin:6px 4px 9px; background:var(--address-bg); gap:4px; height:35px; padding:2px 2px 2px 10px }
+#newProfile button { height:28px; gap:4px; color:var(--accent) }
+.panelAction { margin-top:4px; border-radius:4px; color:var(--muted) }
+.panelAction:not(:disabled):hover { color:var(--text) }
+.panelEmpty, #downloadWarning { color:var(--muted); margin:6px 10px 10px; text-wrap:pretty }
+.fileRow { height:46px }
+#officialTools { padding-bottom:20px; margin-bottom:20px; border-bottom:1px solid var(--line) }
+#officialTools p { color:var(--muted); margin:6px 0 14px; line-height:1.5 }
+#toolOptions { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr)); column-gap:24px }
+#toolOptions label { display:flex; gap:11px; align-items:center; padding:9px 4px; cursor:pointer; border-radius:5px }
+#toolOptions label:hover { background:var(--hover) }
+#toolOptions .icon { color:var(--muted) }
+#toolOptions label:has(:checked) .icon { color:var(--accent) }
+#toolOptions span { flex:1; min-width:0 }
+#toolOptions small { display:block }
+#toolOptions bdi { white-space:normal }
+@container toolbar (max-width:650px) {
+  #extensions { max-width:15% }
+  #omnibox { gap:3px }
+  #pageActions { margin-right:-7px }
+  #pageActions button { width:23px; min-width:23px }
+  #pageActions .icon { height:15px; width:15px }
+  #privateMark { font-size:0; padding:3px; gap:0 }
+}
+@container toolbar (max-width:540px) {
+  #installSite { display:none }
+  #omnibox:has(#message:not([hidden])) #pageActions { display:none }
+  #extensions { max-width:30px; scrollbar-width:none }
+  #extensions button { min-width:30px; width:30px; padding:0 }
+  #extensions button :is(span,small) { display:none }
+  #addressEngine { padding-inline:4px; min-width:28px; gap:5px }
+  #addressEngine .logo { width:14px; height:14px }
+  #profileButton,#downloadsButton,#toolsButton,#menuButton { min-width:25px; padding-inline:3px }
+  #profileBadge .siteBadge { width:19px; height:19px; font-size:11px }
+}
+@container toolbar (max-width:372px) {
+  header > button[data-cmd] { min-width:25px; padding-inline:3px }
+  #addressEngine::after { display:none }
+  #addressEngine { min-width:19px; padding-inline:2px }
+}

@@ -31,6 +31,7 @@ use crate::{
 pub type Proxy = EventLoopProxy<(WindowId, Message)>;
 
 pub enum Message {
+    Ai(serde_json::Value),
     Shell(Command),
     Update(crate::updates::Outcome),
     WakeNext,
@@ -41,13 +42,21 @@ pub enum Message {
     Source(u64),
     Popup(u64, String),
     Notice(&'static str),
+    Download(String, &'static str),
 }
 
-fn builder(ctx: &mut WebContext) -> WebViewBuilder<'_> {
+static OPTIONS: std::sync::OnceLock<(bool, &'static str)> = std::sync::OnceLock::new();
+pub fn configure(private: bool, dns: bool) {
+    let _ = OPTIONS.set((private, crate::plugins::tools::browser_args(dns)));
+}
+
+pub(crate) fn builder(ctx: &mut WebContext) -> WebViewBuilder<'_> {
     // Wry 0.57.3 генерирует флаг отключения SmartScreen только для None.
     // Значение Some("") общее для всех контроллеров одной папки WebView2.
+    let (private, args) = OPTIONS.get().copied().unwrap_or((false, ""));
     WebViewBuilder::new_with_web_context(ctx)
-        .with_additional_browser_args("")
+        .with_incognito(private)
+        .with_additional_browser_args(args)
         .with_browser_extensions_enabled(false)
         .with_clipboard(false)
         .with_general_autofill_enabled(false)
@@ -77,6 +86,13 @@ fn serve(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         ("GET", Some("lightning"), Some("localhost"), Some("/app.js")) => Some((
             "text/javascript; charset=utf-8",
             include_bytes!("../ui/app.js"),
+        )),
+        ("GET", Some("lightning"), Some("localhost"), Some("/core.css")) => {
+            Some(("text/css; charset=utf-8", include_bytes!("../ui/core.css")))
+        }
+        ("GET", Some("lightning"), Some("localhost"), Some("/core.js")) => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../ui/core.js"),
         )),
         ("GET", Some("lightning"), Some("localhost"), Some("/lightning.svg")) => {
             Some(("image/svg+xml", include_bytes!("../ui/lightning.svg")))
@@ -152,10 +168,29 @@ pub fn resize_shell(window: &Window, shell: &WebView) {
 pub fn page(window: &Window, ctx: &mut WebContext, proxy: &Proxy, id: u64) -> Result<WebView> {
     let win = window.id();
     let (title, load) = (proxy.clone(), proxy.clone());
+    let downloads = proxy.clone();
     // URL не задаётся до установки всех обязательных обработчиков.
     // Нет IPC, собственного протокола, injected JS или выдачи разрешений.
     let view = builder(ctx)
         .with_visible(false)
+        .with_download_completed_handler(move |_, path, ok| {
+            let name = path
+                .as_deref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Файл".into());
+            let _ = downloads.send_event((
+                win,
+                Message::Download(
+                    name,
+                    if ok {
+                        "Скачано"
+                    } else {
+                        "Прервано"
+                    },
+                ),
+            ));
+        })
         .with_focused(false)
         .with_bounds(Rect {
             position: LogicalPosition::new(0., 0.).into(),
@@ -173,6 +208,41 @@ pub fn page(window: &Window, ctx: &mut WebContext, proxy: &Proxy, id: u64) -> Re
         })
         .build_as_child(window)?;
     security::install(&view)?;
+    if let Some(folder) = crate::desktop::test_downloads() {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_13;
+        unsafe {
+            view.webview()
+                .cast::<ICoreWebView2_13>()?
+                .Profile()?
+                .SetDefaultDownloadFolderPath(&windows_core::HSTRING::from(folder.as_os_str()))?;
+        }
+    }
+    if OPTIONS.get().is_some_and(|o| o.0) {
+        security::install_private(&view)?;
+    }
+    let start = proxy.clone();
+    let handler = webview2_com::DownloadStartingEventHandler::create(Box::new(move |_, args| {
+        if let Some(args) = args {
+            let mut raw = windows_core::PWSTR::null();
+            unsafe {
+                args.ResultFilePath(&mut raw)?;
+            }
+            let path = webview2_com::take_pwstr(raw);
+            if let Some(name) = std::path::Path::new(&path).file_name() {
+                let _ = start.send_event((
+                    win,
+                    Message::Download(name.to_string_lossy().into_owned(), "Загрузка…"),
+                ));
+            }
+        }
+        Ok(())
+    }));
+    let mut download_token = 0;
+    unsafe {
+        view.webview()
+            .cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_4>()?
+            .add_DownloadStarting(&handler, &mut download_token)?;
+    }
     let popup = proxy.clone();
     security::install_popups(&view, move |url| {
         let _ = popup.send_event((win, Message::Popup(id, url)));
@@ -191,10 +261,20 @@ pub fn page(window: &Window, ctx: &mut WebContext, proxy: &Proxy, id: u64) -> Re
 }
 
 fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool, id: u64) -> Option<Command> {
+    let core = |name: &str| Command::Core {
+        action: name.into(),
+        value: String::new(),
+    };
+    if ctrl && shift && !alt && vk == 0x4e {
+        return Some(core("incognito"));
+    }
     if shift {
         return None;
     }
     Some(match (vk, ctrl, alt) {
+        (0x44, true, false) => core("bookmark_toggle"),
+        (0x4a, true, false) => core("downloads_panel"),
+        (0x48, true, false) => core("history_panel"),
         (0x54, true, false) => Command::NewTab,
         (0x57, true, false) => Command::CloseTab { id },
         (0x4e, true, false) => Command::NewWindow,

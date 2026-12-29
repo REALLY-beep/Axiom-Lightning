@@ -1,8 +1,11 @@
 //! Axiom Lightning. На основе Axiom 0.8.5, MIT, см. LICENSE.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod browser;
+mod desktop;
 mod ipc;
+mod library;
 mod overlay;
 mod plugins;
 mod profile;
@@ -22,6 +25,13 @@ use tao::{
 use crate::{browser::Browser, ipc::Command, profile::Profile, view::Message};
 
 fn main() {
+    if let Some(result) = agent::entry() {
+        if let Err(error) = result {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(error) = run() {
         let message = format!("{error:#}");
         eprintln!("{message}");
@@ -41,6 +51,9 @@ fn main() {
 }
 
 fn run() -> Result<()> {
+    if library::special_launch()? {
+        return Ok(());
+    }
     if updates::install::run_if_helper()? {
         return Ok(());
     }
@@ -55,7 +68,7 @@ fn run() -> Result<()> {
     let mut browser = Browser::new(
         &event_loop,
         event_loop.create_proxy(),
-        &profile.root,
+        &profile,
         session,
         &urls,
     )?;
@@ -94,10 +107,15 @@ fn run() -> Result<()> {
                 msg,
                 Message::Shell(
                     Command::Layout { .. }
+                        | Command::AiStatus
+                        | Command::AiTab { .. }
+                        | Command::Core { .. }
                         | Command::Drag
                         | Command::Minimize
                         | Command::Plugin { .. }
-                ) | Message::Notice(_)
+                ) | Message::Ai(_)
+                    | Message::Download(..)
+                    | Message::Notice(_)
                     | Message::DismissPopup
             );
             let handled = if matches!(msg, Message::Shell(Command::InstallUpdate)) {

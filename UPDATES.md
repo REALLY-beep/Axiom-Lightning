@@ -18,12 +18,17 @@ if (!$env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $HOME ".cargo" }
 $env:CARGO_ENCODED_RUSTFLAGS = @("-C","target-feature=+crt-static","--remap-path-prefix=$HOME=/home/build","--remap-path-prefix=$env:CARGO_HOME=/cargo","--remap-path-prefix=$root=/build") -join [char]31
 cargo test --locked
 if ($LASTEXITCODE) { throw 'Tests failed' }
-cargo build --release --locked
+cargo build --release --locked --features adblock
 if ($LASTEXITCODE) { throw 'Build failed' }
+New-Item -ItemType Directory -Force -Path ./target/release/plugins
+Copy-Item ./plugins/lightning-adblock.json ./target/release/plugins -Force
 $version = (Get-Item ./target/release/axiom-lightning.exe).VersionInfo.ProductVersion
 $out = Join-Path $PWD "dist/$version"
 ./package.ps1 -Destination $out
+./installer/build.ps1 -Destination $out
+./qa/installer.ps1 -Destination $out
 ./sign-release.ps1 -Exe "$out/axiom-lightning.exe" -Version $version
+./installer/assets.ps1 -Destination $out
 ```
 
 После проверки владелец проекта может отдельно опубликовать выпуск на GitHub. К нему нужно приложить именно два файла с фиксированными именами **axiom-lightning.exe** и **axiom-lightning.exe.sig**. ZIP для ручной установки можно приложить дополнительно. Сценарии сборки ничего не публикуют. Браузер не извлекает исполняемые файлы из ZIP и не запускает команды из метаданных релиза.

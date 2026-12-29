@@ -1,4 +1,14 @@
 fn main() {
+    if std::env::var_os("CARGO_FEATURE_ADBLOCK").is_some() {
+        use sha2::{Digest, Sha256};
+        let rules = "plugins/lightning-adblock.json";
+        println!("cargo:rerun-if-changed={rules}");
+        let data = std::fs::read(rules).expect("Missing official AdBlock rules");
+        println!(
+            "cargo:rustc-env=LIGHTNING_ADBLOCK_SHA256={:x}",
+            Sha256::digest(data)
+        );
+    }
     println!("cargo:rerun-if-changed=ui/lightning.ico");
     let mut res = winresource::WindowsResource::new();
     // Windows requires a compatibility declaration for layered child HWNDs.
