@@ -211,11 +211,71 @@
 #updates .versionBlock { justify-content:flex-start; padding:28px; margin-bottom:24px }
 .versionBlock img { width:62px; height:62px; filter:drop-shadow(0 3px 2px #0003) }
 .versionBlock span { color:var(--muted); font-size:14px }
-#updateResult { padding-block:16px }
-#updateStatus { margin:0; font-weight:600; line-height:1.5; overflow-wrap:anywhere }
+#updateResult { padding-block:16px; transition:border-color .2s, box-shadow .2s }
+#updateResult[data-state=error] { border-color:color-mix(in srgb,var(--home-accent) 55%,var(--edge)) }
+#updateResult[data-state=ready] { border-color:color-mix(in srgb,var(--pulse-hot) 45%,var(--edge)) }
+#updateStatus { margin:0; font-weight:600; line-height:1.5; overflow-wrap:anywhere; display:flex; align-items:flex-start; gap:9px }
+#updateStatus::before {
+  content:""; flex:none; width:8px; height:8px; margin-top:.47em; border-radius:50%;
+  background:var(--muted); box-shadow:0 0 0 3px color-mix(in srgb,var(--muted) 16%,transparent);
+  transition:background-color .2s, box-shadow .2s;
+}
+#updateResult[data-state=busy] #updateStatus::before {
+  background:var(--home-accent); box-shadow:0 0 0 3px color-mix(in srgb,var(--home-accent) 22%,transparent);
+  animation:statusPulse 1.3s ease-in-out infinite;
+}
+#updateResult[data-state=available] #updateStatus::before,
+#updateResult[data-state=ready] #updateStatus::before {
+  background:var(--pulse-hot); box-shadow:0 0 0 3px color-mix(in srgb,var(--pulse-hot) 20%,transparent);
+}
+#updateResult[data-state=error] #updateStatus::before {
+  background:var(--home-accent); box-shadow:0 0 0 3px color-mix(in srgb,var(--home-accent) 22%,transparent);
+}
+#updateResult[data-state=disabled] #updateStatus::before { opacity:.55 }
+.updateProgress {
+  position:relative; height:3px; margin-top:11px; border-radius:3px; overflow:hidden; background:var(--line);
+}
+.updateProgress i {
+  position:absolute; top:0; bottom:0; left:0; width:36%; border-radius:inherit;
+  background:linear-gradient(90deg,transparent,var(--home-accent),var(--pulse-hot),transparent);
+  animation:updateSweep 1.2s linear infinite;
+}
 #updateResult .footnote { margin-top:6px }
 #updatePreferences label { cursor:pointer }
 #updatePreferences label input { margin-inline-start:auto }
+#updatePreferences .settingRow { padding-top:15px; padding-bottom:15px }
+
+/* Beta marks, update channels and motion */
+.betaPill {
+  display:inline-flex; align-items:center; justify-content:center; position:relative; overflow:hidden;
+  flex:none; padding:2px 7px; border-radius:999px; white-space:nowrap; vertical-align:middle;
+  font:700 10px/1.35 'Segoe UI',system-ui,sans-serif; letter-spacing:.07em; text-transform:uppercase;
+  color:#211612; background:linear-gradient(#ffe764,#ffc307);
+  border:1px solid #bc8710; box-shadow:inset 0 1px #fffb,0 1px 2px #0003; text-shadow:0 1px #fff6;
+}
+.betaPill::after {
+  content:""; position:absolute; inset:0; pointer-events:none;
+  background:linear-gradient(105deg,transparent 25%,#ffffff8c 50%,transparent 75%);
+  transform:translateX(-130%); animation:betaShine 7s var(--ease) infinite;
+}
+.brand .betaPill { padding:2px 6px; font-size:9.5px; letter-spacing:.06em; box-shadow:inset 0 1px #fffb,0 1px 1px #0004 }
+#heading .betaPill { margin-left:-4px }
+.versionBlock span.betaPill { color:#211612; font:700 10px/1.35 'Segoe UI',system-ui,sans-serif; letter-spacing:.07em }
+#updates .versionLine { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+#updates .buildNote { display:block; margin-top:6px; color:var(--muted); font:12.5px/1.45 'Segoe UI',system-ui,sans-serif }
+.updateChannel { padding:16px 0 15px; border-bottom:1px solid var(--line) }
+.updateChannelHead { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap }
+#channelLabel { font-weight:600 }
+.channelCurrent { color:var(--muted); font-size:12.5px; font-variant-numeric:tabular-nums }
+#updates #channelHint { margin:11px 0 0; font-size:13px; line-height:1.55 }
+#updates .channelChoices { margin-top:11px }
+.channelChoices small { font:500 12px/1.3 'Segoe UI',system-ui,sans-serif; margin-left:auto; text-align:right }
+.channelChoices button:disabled { opacity:.55; cursor:default; transform:none }
+.channelChoices button[aria-pressed=true]:disabled { opacity:.9 }
+#settings :is(.actions,.install,.shortcuts) button {
+  transition:color .15s, background-color .15s, transform .14s var(--ease), box-shadow .16s, filter .15s;
+}
+#settings :is(.actions,.install,.shortcuts) button:not(:disabled):active { transform:translateY(1px) }
 dialog:is(#menu,#engines,#confirm,.corePanel) {
   background:var(--wash); border-radius:13px; border:1px solid var(--stroke);
   box-shadow:inset 0 1px var(--shine),0 10px 30px var(--dialog-shadow);
@@ -239,6 +299,9 @@ dialog:is(#menu,#engines,#confirm,.corePanel) {
 @keyframes arrive { from { opacity:0; transform:translateY(6px) } }
 @keyframes insertTab { from { opacity:.2; transform:translateX(-5px) } }
 @keyframes revealControl { from { opacity:.2; transform:translateY(-3px) } }
+@keyframes betaShine { 0%,86% { transform:translateX(-130%) } 100% { transform:translateX(130%) } }
+@keyframes statusPulse { 0%,100% { opacity:1; transform:scale(1) } 50% { opacity:.45; transform:scale(.8) } }
+@keyframes updateSweep { from { transform:translateX(-120%) } to { transform:translateX(310%) } }
 dialog[open] > * { animation:revealControl .16s var(--ease) }
 .tab.inserted { animation:insertTab .18s var(--ease) }
 :is(header,#menu,.corePanel,#bookmarksBar,.tab) button {
@@ -261,6 +324,9 @@ dialog[open] > * { animation:revealControl .16s var(--ease) }
   #settings .engine-list button,#appearance [data-theme] { gap:9px; font-size:14px }
   .controlGroup { padding-inline:14px }
   .settingRow { padding-block:14px; gap:12px }
+}
+@container page (max-width:520px) {
+  #updates .channelChoices { grid-template-columns:1fr }
 }
 @container page (max-width:480px) {
   #settings nav button { font-size:0; gap:0 }
@@ -404,7 +470,13 @@ dialog[open] > * { animation:revealControl .16s var(--ease) }
 #protectionButton[data-filter=error]::after { background:#ff7745 }
 [data-theme=light] #protectionButton[data-filter=on]::after { border-color:#876911 }
 #omnibox:focus-within { box-shadow:inset 0 1px 3px #0002,0 0 0 1px color-mix(in srgb,var(--pulse-hot) 35%,transparent) }
+@media (max-width:740px) {
+  [data-layout=rail] body:has(#netMonitor:not([hidden])) .brand .betaPill { display:none }
+}
 @media (prefers-reduced-motion:reduce) {
   #start #search .submit:hover .icon,#aiButton[aria-expanded=true] .spark,
   .choices button:hover,#agentModes button:hover { transform:none }
+  .betaPill::after { display:none }
+  .updateProgress i { width:100%; opacity:.38; transform:none }
+  #updateResult[data-state=busy] #updateStatus::before { opacity:.75; transform:none }
 }

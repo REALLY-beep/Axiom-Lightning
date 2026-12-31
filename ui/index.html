@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Axiom Lightning</title>
+  <title>Axiom Lightning — Beta</title>
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./core.css">
   <link rel="stylesheet" href="./settings.css">
@@ -40,6 +40,7 @@
   <button class="brand" id="homeButton" aria-label="Домой" title="Домой" data-cmd="new_tab">
     <img src="./lightning.svg" width="24" height="24" alt="">
     <span>AXIOM<small>LIGHTNING</small></span>
+    <b class="betaPill brandBeta" data-beta aria-hidden="true">Beta</b>
   </button>
   <nav id="strip" aria-label="Вкладки" data-drag>
     <div id="tabs" data-drag></div>
@@ -141,7 +142,7 @@
       </div>
     </section>
   <section id="settings" aria-labelledby="heading" hidden>
-    <h2 id="heading"><img src="./lightning.svg" alt="">Настройки</h2>
+    <h2 id="heading"><img src="./lightning.svg" alt="">Настройки<span class="betaPill" data-beta>Beta</span></h2>
     <nav aria-label="Разделы настроек">
       <button data-section="appearance" data-icon="settings">Оформление</button>
       <button data-section="search" data-icon="search">Поиск</button>
@@ -332,20 +333,39 @@
         </section>
       </section>
       <section id="updates" hidden>
-        <div class="versionBlock"><img alt="" src="./lightning.svg"><div><h3>Axiom Lightning</h3><span>Версия <b id="currentVersion"></b></span></div></div>
+        <div class="versionBlock">
+          <img alt="" src="./lightning.svg">
+          <div>
+            <h3>Axiom Lightning</h3>
+            <span class="versionLine">Версия <b id="currentVersion"></b><span class="betaPill" data-beta>Beta</span></span>
+            <small class="buildNote" data-beta>Бета-сборка · предварительный выпуск</small>
+          </div>
+        </div>
         <div class="controlGroup" id="updateResult">
           <p id="updateStatus" role="status">Загрузка сведений об обновлениях…</p>
+          <div class="updateProgress" id="updateProgress" aria-hidden="true" hidden><i></i></div>
           <p id="lastCheck" class="footnote" hidden></p>
           <p id="updateInstallHint" class="footnote" hidden>Сохраните незавершённую работу перед установкой и перезапуском.</p>
           <div class="actions" id="updateActions" hidden>
-            <button id="checkUpdates" data-cmd="check_updates" disabled>Проверить обновления</button>
+            <button id="checkUpdates" data-cmd="check_updates" title="Проверить обновления сейчас" disabled>Проверить сейчас</button>
             <button class="primary" id="downloadUpdate" data-cmd="download_update" hidden>Повторить скачивание</button>
             <button class="primary" id="installUpdate" data-cmd="install_update" aria-describedby="updateInstallHint" hidden>Установить и перезапустить…</button>
           </div>
         </div>
         <div class="controlGroup" id="updatePreferences" hidden>
+          <div class="updateChannel" id="updateChannels" role="group" aria-labelledby="channelLabel" aria-describedby="channelHint">
+            <div class="updateChannelHead">
+              <span id="channelLabel">Канал обновлений</span>
+              <output id="channelCurrent" class="channelCurrent" aria-live="polite"></output>
+            </div>
+            <div class="choices channelChoices">
+              <button type="button" id="channelBeta" data-channel="beta" aria-pressed="false" disabled>Beta <small>пре-релизы</small></button>
+              <button type="button" id="channelStable" data-channel="stable" aria-pressed="false" disabled>Stable <small>стабильные</small></button>
+            </div>
+            <p id="channelHint" class="footnote">Beta получает предварительные тестовые сборки и рекомендуется до выхода версии 1.0.0. Stable получает только стабильные релизы.</p>
+          </div>
           <label class="settingRow">
-            <span>Проверять обновления раз в сутки</span>
+            <span>Проверять обновления автоматически</span>
             <input id="autoUpdates" type="checkbox" aria-describedby="updatePolicy" disabled>
           </label>
         </div>

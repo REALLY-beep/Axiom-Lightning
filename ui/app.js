@@ -467,7 +467,12 @@ const permissions = {
   'ui.toast': 'Показывать уведомления в браузере',
   'ui.badge': 'Отображать метку на кнопке',
   'tabs.count': 'Получать число вкладок в текущем окне',
+  'page.css': 'Изменять оформление страниц на выбранных сайтах',
 };
+function permissionLabel(key) {
+  const name = typeof key === 'string' ? key : String(key);
+  return Object.hasOwn(permissions, name) ? permissions[name] : name;
+}
 function identity(p) {
   return JSON.stringify([p.id, p.name, p.version, p.permissions, p.enabled, p.loaded, p.error]);
 }
@@ -479,7 +484,7 @@ function ask(p, action) {
   const enabling = action === 'enable';
   $('#prompt').textContent = (enabling ? 'Включить' : 'Удалить') + ' «' + p.name + '»?';
   $('#details').textContent = p.id + ' · v' + p.version;
-  const lines = enabling ? p.permissions.map(key => permissions[key] || key) : [];
+  const lines = enabling ? p.permissions.map(permissionLabel) : [];
   $('#permissions').replaceChildren(...lines.map(line => element('li', line)));
   $('#details').append(element('span', enabling ?
     lines.length ? 'Плагин запрашивает следующие права' : 'Дополнительные права не требуются.' :
@@ -815,18 +820,80 @@ function showActive(previous, tab, fresh = false) {
   aiTabs.focusSettings();
 }
 
+// Pre-1.0 builds are Beta until the current major reaches 1. Tags such as
+// "1.0.0-beta.1" or "1.0.0-rc.1" stay Beta as well.
+function isBetaVersion(value) {
+  const version = String(value ?? '').trim().replace(/^v/i, '');
+  if (/beta/i.test(version)) return true;
+  if (/-(?:alpha|rc|pre|preview|dev|nightly)/i.test(version)) return true;
+  const major = /^(\d+)(?:\.|$)/.exec(version);
+  return major ? major[1] === '0' : true;
+}
+function applyBetaLabels(version) {
+  const beta = isBetaVersion(version);
+  for (const mark of document.querySelectorAll('[data-beta]')) mark.hidden = !beta;
+  document.title = beta ? 'Axiom Lightning — Beta' : 'Axiom Lightning';
+}
+
+const UPDATE_CHANNELS = ['beta', 'stable'];
+let updateInfo = null, serverChannel = '', pendingChannel = null, channelTimer = 0;
+function renderUpdateChannels() {
+  const info = updateInfo || {};
+  const channel = pendingChannel || serverChannel || (isBetaVersion(info.current) ? 'beta' : 'stable');
+  const locked = !info.enabled || Boolean(info.busy) || Boolean(pendingChannel);
+  for (const button of document.querySelectorAll('#updateChannels [data-channel]')) {
+    if (!UPDATE_CHANNELS.includes(button.dataset.channel)) continue;
+    button.setAttribute('aria-pressed', String(button.dataset.channel === channel));
+    button.disabled = locked;
+  }
+  const current = $('#channelCurrent');
+  const applying = pendingChannel && pendingChannel !== serverChannel;
+  const label = 'Текущий канал: ' + (channel === 'beta' ? 'Beta' : 'Stable') + (applying ? ' · применение…' : '');
+  if (current.textContent !== label) current.textContent = label;
+}
+for (const button of document.querySelectorAll('#updateChannels [data-channel]')) {
+  button.onclick = () => {
+    const channel = button.dataset.channel;
+    if (button.disabled || !UPDATE_CHANNELS.includes(channel) || channel === (pendingChannel || serverChannel)) return;
+    pendingChannel = channel;
+    renderUpdateChannels();
+    send('set_update_channel', {channel});
+    // Older hosts ignore the command silently; let the selector recover.
+    clearTimeout(channelTimer);
+    channelTimer = setTimeout(() => {
+      pendingChannel = null;
+      renderUpdateChannels();
+    }, 4000);
+  };
+}
 $('#autoUpdates').onchange = event => send('auto_updates', {enabled:event.target.checked});
 function renderUpdates(info) {
   const {enabled, automatic, version, ready, busy, error, last} = info;
+  const betaBuild = isBetaVersion(info.current);
+  applyBetaLabels(info.current);
+  updateInfo = info;
+  clearTimeout(channelTimer);
+  pendingChannel = null;
+  serverChannel = UPDATE_CHANNELS.includes(info.channel) ? info.channel
+    : betaBuild ? 'beta' : 'stable';
+
   const retryDownload = !busy && !ready && version && error === 'download';
   const install = enabled && ready && !busy;
-  $('#currentVersion').textContent = info.current;
-  $('#autoUpdates').checked = automatic;
+  $('#currentVersion').textContent = info.current || '—';
+  $('#autoUpdates').checked = Boolean(automatic);
   $('#autoUpdates').disabled = !enabled;
   $('#updatePreferences').hidden = $('#updatePolicy').hidden = !enabled;
 
+  const result = $('#updateResult');
+  result.dataset.state = !enabled ? 'disabled' : error ? 'error' : busy ? 'busy' :
+    ready ? 'ready' : version ? 'available' : 'idle';
+  result.setAttribute('aria-busy', String(Boolean(enabled && busy)));
+  $('#updateProgress').hidden = !(enabled && busy);
+
   const status = $('#updateStatus');
-  const detail = enabled && version ? 'Версия ' + version + ' · ' + info.status : info.status;
+  const prefix = betaBuild ? 'Бета-сборка · ' : '';
+  const offerLabel = enabled && version ? 'Версия ' + version + (isBetaVersion(version) ? ' Beta' : '') + ' · ' : '';
+  const detail = prefix + (offerLabel ? offerLabel + info.status : info.status);
   if (status.textContent !== detail) status.textContent = detail;
   const lastCheck = $('#lastCheck');
   lastCheck.hidden = !last;
@@ -837,10 +904,13 @@ function renderUpdates(info) {
   $('#updateInstallHint').hidden = !install;
   check.hidden = !enabled || ready || Boolean(retryDownload);
   check.disabled = !enabled || busy || ready;
-  check.textContent = error ? 'Повторить проверку' : 'Проверить обновления';
+  check.textContent = error ? 'Повторить проверку' : 'Проверить сейчас';
+  check.title = error ? 'Проверить обновления ещё раз' : 'Проверить обновления сейчас';
   retry.hidden = !enabled || !retryDownload;
   installButton.hidden = !install;
   installButton.textContent = error === 'install' ? 'Повторить установку…' : 'Установить и перезапустить…';
+
+  renderUpdateChannels();
 
   const link = $('#updateLink'), trigger = $('#menuButton');
   let offer = '';

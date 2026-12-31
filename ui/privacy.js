@@ -81,7 +81,7 @@ const privacyUi = (() => {
     } else if (info.type === 'updates') {
       $('#updateInfo').textContent = !info.enabled ? 'Обновления недоступны' :
         info.error ? 'Ошибка обновления' : info.ready ? 'Обновление готово' :
-          info.automatic ? 'Проверка раз в сутки' : 'Ручная проверка';
+          info.automatic ? 'Автоматическая проверка' : 'Ручная проверка';
     } else if (info.type === 'core') {
       const incognito = info.incognito;
       privateMode = incognito;
