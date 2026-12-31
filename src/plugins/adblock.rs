@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs,
     path::Path,
     rc::Rc,
@@ -119,6 +119,28 @@ impl Rules {
                     .iter()
                     .map(|p| format!("*://*youtube.com*{p}*")),
             )
+    }
+    fn network_filters(&self, expanded: bool) -> Vec<(String, COREWEBVIEW2_WEB_RESOURCE_CONTEXT)> {
+        if !expanded {
+            return self.patterns().map(|p| (p, ALL)).collect();
+        }
+        // The expanded adapter already receives every supported ordinary HTTP(S)
+        // context. Legacy ALL filters overlap those registrations and wake the
+        // host for unrelated documents; only dedicated ad-host media is extra.
+        self.domains
+            .iter()
+            .map(|d| {
+                (
+                    format!("*://*{d}*"),
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
+                )
+            })
+            .chain(
+                engine::CONTEXTS
+                    .iter()
+                    .flat_map(|kind| ["http://*", "https://*"].map(|p| (p.to_owned(), *kind))),
+            )
+            .collect()
     }
     // Generic folders are ambiguous. A site may have legitimate /ads/
     // business APIs. Never block data or form submissions by folder alone.
@@ -363,10 +385,9 @@ impl State {
         }
         let mut kind = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
         let mut uri = PWSTR::null();
-        let mut method = PWSTR::null();
         // SAFETY: UI apartment, event-scoped args. Never replace a security
         // response or intercept an ambiguous document/worker request.
-        unsafe {
+        let request = unsafe {
             args.ResourceContext(&mut kind)?;
             if (kind != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA
                 && engine::request_type(kind).is_none())
@@ -375,10 +396,9 @@ impl State {
                 return Ok(());
             }
             let request = args.Request()?;
-            request.Method(&mut method)?;
             request.Uri(&mut uri)?;
-        }
-        let method = take_pwstr(method);
+            request
+        };
         let Ok(url) = Url::parse(&take_pwstr(uri)) else {
             return Ok(());
         };
@@ -391,7 +411,10 @@ impl State {
             // Never apply imported rules to media, titles or shared CDN URLs.
             legacy
         } else if let Some(lists) = &self.lists {
-            lists.reason(&url, &page, kind, &method, legacy)
+            // The first-party fallback/media matcher never needs the method.
+            let mut method = PWSTR::null();
+            unsafe { request.Method(&mut method)? };
+            lists.reason(&url, &page, kind, &take_pwstr(method), legacy)
         } else {
             legacy
         };
@@ -414,12 +437,12 @@ impl State {
             )?;
             args.SetResponse(&response)?;
         }
-        *self
-            .totals
-            .borrow_mut()
-            .by_rule
-            .entry(rule.to_owned())
-            .or_default() += 1;
+        let mut totals = self.totals.borrow_mut();
+        if let Some(count) = totals.by_rule.get_mut(rule) {
+            *count += 1;
+        } else {
+            totals.by_rule.insert(rule.to_owned(), 1);
+        }
         Ok(())
     }
     fn style(self: &Rc<Self>, core: &ICoreWebView2, scan: bool) {
@@ -451,11 +474,17 @@ impl State {
         if unsafe { core.ExecuteScript(&HSTRING::from(script), &done) }.is_err() {
             self.totals.borrow_mut().errors += 1;
         }
-        if scan && plan.is_some_and(|p| !p.generichide) {
-            self.scan_generic(core, page, generation);
+        if scan && let Some(plan) = plan.filter(|p| !p.generichide) {
+            self.scan_generic(core, page, generation, plan.exceptions);
         }
     }
-    fn scan_generic(self: &Rc<Self>, core: &ICoreWebView2, page: Url, generation: u64) {
+    fn scan_generic(
+        self: &Rc<Self>,
+        core: &ICoreWebView2,
+        page: Url,
+        generation: u64,
+        exceptions: HashSet<String>,
+    ) {
         // One local, bounded scan on DOM readiness/SPA changes. No webpage-to-
         // host channel, text extraction, timers or polling. Never retain DOM data.
         let script = format!(
@@ -492,7 +521,7 @@ impl State {
             let Some(lists) = &state.lists else {
                 return Ok(());
             };
-            let css = lists.generic_css(&page, &tokens.classes, &tokens.ids);
+            let css = lists.generic_css(&page, &tokens.classes, &tokens.ids, &exceptions);
             let done = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
             if unsafe {
                 current.ExecuteScript(
@@ -646,24 +675,11 @@ impl Subscription {
             sub.dom = Some(token);
             sub.core.add_NavigationCompleted(&completed, &mut token)?;
             sub.completed = Some(token);
-            for pattern in state.rules.patterns() {
+            for (pattern, kind) in state.rules.network_filters(state.lists.is_some()) {
                 let p = HSTRING::from(pattern);
                 sub.core
-                    .AddWebResourceRequestedFilterWithRequestSourceKinds(&p, ALL, DOCUMENT)?;
-                sub.filters.push((p, ALL));
-            }
-            if state.lists.is_some() {
-                // Let WebView2 reject unrelated contexts before dispatching Rust callbacks.
-                for kind in engine::CONTEXTS {
-                    for pattern in ["http://*", "https://*"] {
-                        let p = HSTRING::from(pattern);
-                        sub.core
-                            .AddWebResourceRequestedFilterWithRequestSourceKinds(
-                                &p, *kind, DOCUMENT,
-                            )?;
-                        sub.filters.push((p, *kind));
-                    }
-                }
+                    .AddWebResourceRequestedFilterWithRequestSourceKinds(&p, kind, DOCUMENT)?;
+                sub.filters.push((p, kind));
             }
         }
         state.style(&sub.core, true);
@@ -703,6 +719,43 @@ impl Drop for Subscription {
 mod tests {
     use super::*;
     const DATA: &str = include_str!("../../plugins/lightning-adblock.json");
+    #[test]
+    fn expanded_filters_cover_every_supported_context_without_legacy_all() {
+        let rules = Rules::parse(DATA).unwrap();
+        let filters = rules.network_filters(true);
+        assert_eq!(
+            filters.len(),
+            rules.domains.len() + 2 * engine::CONTEXTS.len()
+        );
+        assert!(!filters.iter().any(|(_, kind)| *kind == ALL));
+        for domain in &rules.domains {
+            assert!(filters.contains(&(
+                format!("*://*{domain}*"),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA
+            )));
+        }
+        let ad = Url::parse("https://cdn.doubleclick.net/ad").unwrap();
+        for kind in engine::CONTEXTS {
+            assert!(filters.contains(&("http://*".into(), *kind)));
+            assert!(filters.contains(&("https://*".into(), *kind)));
+            assert!(rules.matching_rule(&ad, *kind).is_some());
+        }
+        assert_eq!(
+            rules.matching_rule(&ad, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA),
+            Some("doubleclick.net")
+        );
+        assert!(
+            rules
+                .matching_rule(
+                    &Url::parse("https://example.org/ads/movie.mp4").unwrap(),
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA
+                )
+                .is_none()
+        );
+        let fallback = rules.network_filters(false);
+        assert_eq!(fallback.len(), rules.patterns().count());
+        assert!(fallback.iter().all(|(_, kind)| *kind == ALL));
+    }
     #[test]
     fn matching_is_by_host_and_path_not_text() {
         let r = Rules::parse(DATA).unwrap();

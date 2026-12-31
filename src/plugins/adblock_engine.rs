@@ -120,10 +120,9 @@ impl ListEngine {
         // matching. The existing adapter handles dedicated media ad hosts only.
         if !matches!(url.scheme(), "http" | "https")
             || !matches!(page.scheme(), "http" | "https")
-            || !matches!(
-                method.to_ascii_uppercase().as_str(),
-                "GET" | "HEAD" | "POST"
-            )
+            || !["GET", "HEAD", "POST"]
+                .iter()
+                .any(|m| method.eq_ignore_ascii_case(m))
         {
             return None;
         }
@@ -149,14 +148,18 @@ impl ListEngine {
             exceptions: resources.exceptions,
         }
     }
-    pub(super) fn generic_css(&self, page: &Url, classes: &[String], ids: &[String]) -> String {
-        let resources = self.engine.url_cosmetic_resources(page.as_str());
-        if resources.generichide {
-            return String::new();
-        }
+    pub(super) fn generic_css(
+        &self,
+        page: &Url,
+        classes: &[String],
+        ids: &[String],
+        exceptions: &HashSet<String>,
+    ) -> String {
+        // The same immutable URL policy already selected by State::style.
+        // Generichide pages never request a generic scan.
         safe_css(
             self.engine
-                .hidden_class_id_selectors(classes, ids, &resources.exceptions),
+                .hidden_class_id_selectors(classes, ids, exceptions),
             page,
         )
     }
@@ -217,18 +220,25 @@ fn safe_css(selectors: impl IntoIterator<Item = String>, page: &Url) -> String {
             || selector.len() > MAX_SELECTOR
             || selector.contains(['{', '}', ';', '\0', '\r', '\n'])
             || selector.starts_with('@')
-            || matches!(
-                selector.to_ascii_lowercase().as_str(),
-                "*" | "html" | "body" | "div" | "span" | "main" | "section" | "article"
-            )
+            || [
+                "*", "html", "body", "div", "span", "main", "section", "article",
+            ]
+            .iter()
+            .any(|reserved| selector.eq_ignore_ascii_case(reserved))
         {
             continue;
         }
-        let rule = format!(":is({selector}){guard}{player_guard}{{display:none!important}}\n");
-        if css.len() + rule.len() > MAX_CSS {
+        let tail = "{display:none!important}\n";
+        let len = 5 + selector.len() + guard.len() + player_guard.len() + tail.len();
+        if css.len() + len > MAX_CSS {
             break;
         }
-        css.push_str(&rule);
+        css.push_str(":is(");
+        css.push_str(selector);
+        css.push(')');
+        css.push_str(guard);
+        css.push_str(player_guard);
+        css.push_str(tail);
     }
     css
 }
@@ -335,15 +345,23 @@ mod tests {
                 && !plan.generichide
                 && plan.exceptions.contains(".keep")
         );
-        let generic = e.generic_css(&page, &["ad-banner".into(), "keep".into()], &[]);
+        let generic = e.generic_css(
+            &page,
+            &["ad-banner".into(), "keep".into()],
+            &[],
+            &plan.exceptions,
+        );
         assert!(generic.contains(".ad-banner") && !generic.contains(".keep"));
         assert!(
-            e.generic_css(
-                &Url::parse("https://safe.example.org").unwrap(),
-                &["ad-banner".into()],
-                &[]
-            )
-            .is_empty()
+            e.cosmetics(&Url::parse("https://safe.example.org").unwrap())
+                .generichide
+        );
+        // Each SPA URL carries its own exact exceptions, no retained cache.
+        let next = Url::parse("https://other.example.org/watch").unwrap();
+        let next_plan = e.cosmetics(&next);
+        assert!(
+            e.generic_css(&next, &["keep".into()], &[], &next_plan.exceptions)
+                .contains(".keep")
         );
         let yt = Url::parse("https://www.youtube.com/watch?v=synthetic").unwrap();
         let guarded = safe_css(
