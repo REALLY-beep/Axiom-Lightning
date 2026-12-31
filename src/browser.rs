@@ -830,6 +830,16 @@ impl Browser {
                 self.update_status();
                 return Ok(false);
             }
+            Command::SetUpdateChannel { channel } => {
+                match updates::UpdateChannel::parse(&channel) {
+                    Some(channel) => {
+                        self.updater.set_channel(channel);
+                        self.update_status();
+                    }
+                    None => win.notice("Неизвестный канал обновлений."),
+                }
+                return Ok(false);
+            }
             Command::InstallUpdate => return Ok(false),
             #[cfg(feature = "network-monitor")]
             Command::NetworkMonitor { enabled } => {

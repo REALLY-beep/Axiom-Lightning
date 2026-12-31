@@ -29,15 +29,16 @@ function New-UpgradeFixtureHost([string]$releaseExe, [string]$version, [string]$
         $badSignature[0] = $badSignature[0] -bxor 1
         [IO.File]::WriteAllBytes($sigPath, $badSignature)
         $releasePath = Join-Path $asset 'release.json'
-        @{tag_name = "v$version"; draft = $false; prerelease = $false; assets = @(
+        $release = @{tag_name = "v$version"; draft = $false; prerelease = $false; assets = @(
             @{name = $new.Name; state = 'uploaded'; size = $new.Length},
             @{name = $new.Name + '.sig'; state = 'uploaded'; size = 64}
-        )} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $releasePath -Encoding utf8NoBOM
+        )}
+        ('[' + ($release | ConvertTo-Json -Depth 4) + ']') | Set-Content -LiteralPath $releasePath -Encoding utf8NoBOM
         @'
 pub(super) fn get(path: &str, limit: usize, api: bool) -> anyhow::Result<Option<Vec<u8>>> {
     let dir = std::env::current_exe()?.parent().unwrap().join("assets");
     let name = if api {
-        assert_eq!(path, "/repos/REALLY-beep/Axiom-Lightning/releases/latest");
+        assert_eq!(path, "/repos/REALLY-beep/Axiom-Lightning/releases?per_page=30");
         "release.json"
     } else {
         assert!(path.starts_with("/REALLY-beep/Axiom-Lightning/releases/download/v"));

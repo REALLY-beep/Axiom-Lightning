@@ -99,6 +99,9 @@ pub enum Command {
     AutoUpdates {
         enabled: bool,
     },
+    SetUpdateChannel {
+        channel: String,
+    },
     DownloadUpdate,
     InstallUpdate,
     Plugin {
@@ -177,6 +180,12 @@ mod tests {
             parse(r#"{"cmd":"activate","id":3}"#),
             Some(Command::Activate { id: 3 })
         ));
+        assert!(matches!(
+            parse(r#"{"cmd":"set_update_channel","channel":"beta"}"#),
+            Some(Command::SetUpdateChannel { channel }) if channel == "beta"
+        ));
+        assert!(parse(r#"{"cmd":"set_update_channel","channel":"beta","x":1}"#).is_none());
+        assert!(parse(r#"{"cmd":"set_update_channel","channel":true}"#).is_none());
         assert!(parse(r#"{"cmd":"activate","window":1,"id":3}"#).is_none());
         assert!(parse(r#"{"cmd":"focus_address"}"#).is_none());
         assert!(parse(r#"{"cmd":"navigate","input":false}"#).is_none());
