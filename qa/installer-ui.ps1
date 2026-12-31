@@ -5,7 +5,7 @@ param([Parameter(Mandatory)][string]$Destination, [string]$TestFolder,
       [switch]$OpenDialog, [string]$ResultFile)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
-$msi=(Get-Item -LiteralPath "$Destination/Axiom-Lightning-Setup-0.2.1-x64.msi").FullName
+$msi=(Get-Item -LiteralPath "$Destination/Axiom-Lightning-Setup-0.2.2-x64.msi").FullName
 if ($OpenDialog) {
     trap { [Console]::Error.WriteLine($_.InvocationInfo.PositionMessage); break }
     $engine=New-Object -ComObject WindowsInstaller.Installer

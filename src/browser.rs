@@ -319,7 +319,7 @@ impl Browser {
         let mut app = Self {
             library,
             root: root.to_owned(),
-            updater: updates::Updater::new(session.updates.clone()),
+            updater: updates::Updater::new(session.updates.clone(), profile),
             wins: Vec::new(),
             engine: Engine {
                 deny_permissions,
@@ -432,12 +432,25 @@ impl Browser {
     pub fn check_updates(&mut self) {
         if let Some(win) = self.wins.first() {
             self.updater
-                .start(win.window.id(), self.engine.proxy.clone(), false);
+                .automatic(win.window.id(), self.engine.proxy.clone());
             self.update_status();
         }
     }
 
-    pub fn install_update(&self, id: WindowId, profile: &crate::profile::Profile) -> Result<bool> {
+    pub fn install_update(
+        &mut self,
+        id: WindowId,
+        profile: &crate::profile::Profile,
+    ) -> Result<bool> {
+        let result = self.confirm_and_install(id, profile);
+        if result.is_err() {
+            self.updater.install_error();
+            self.update_status();
+        }
+        result
+    }
+
+    fn confirm_and_install(&self, id: WindowId, profile: &crate::profile::Profile) -> Result<bool> {
         use windows::Win32::UI::WindowsAndMessaging::{
             IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO, MessageBoxW,
         };
@@ -470,13 +483,8 @@ impl Browser {
         profile
             .save(&self.session())
             .context("Обновление отменено. Не удалось сохранить вкладки")?;
-        updates::install::launch(
-            &package.exe,
-            &package.version,
-            &package.signature,
-            &profile.root,
-        )
-        .context("Не удалось установить обновление. Проверьте доступ к папке браузера")?;
+        updates::install::launch(package, &profile.root)
+            .context("Не удалось установить обновление. Проверьте доступ к папке браузера")?;
         Ok(true)
     }
 

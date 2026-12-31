@@ -33,9 +33,35 @@
     const link = player.querySelector('.ytp-ad-button-link');
     assert(link.checkVisibility(), 'unexpected filtering on loopback');
     const count = document.adoptedStyleSheets.length;
+    const payload = () => ({
+      playabilityStatus: {status: 'OK'}, streamingData: {token: 'unchanged'},
+      adSlots: [{}], adPlacements: [{}], playerAds: [{}], videoDetails: {title: 'Sample'}
+    });
+    const original = window.ytInitialPlayerResponse = payload();
+    const notify = playerResponse => document.dispatchEvent(new CustomEvent('yt-page-data-fetched', {
+      detail: {pageData: {playerResponse}}
+    }));
     apply(site, css, watch);
     apply(site, css, watch);
     assert(document.adoptedStyleSheets.length === count + 1, 'duplicate stylesheet');
+    assert(!original.adSlots && !original.adPlacements && !original.playerAds &&
+      original.streamingData.token === 'unchanged' && original.videoDetails.title === 'Sample', 'initial slots');
+    const related = payload();
+    notify(related);
+    assert(!related.adSlots && related.playabilityStatus.status === 'OK', 'navigation slots');
+    const restricted = payload();
+    restricted.playabilityStatus.status = 'LOGIN_REQUIRED';
+    notify(restricted);
+    assert(restricted.adSlots && restricted.playabilityStatus.status === 'LOGIN_REQUIRED', 'restricted video changed');
+    const block = document.createElement('div');
+    block.innerHTML = '<div class="ad-wrapper"><ins class="adsbygoogle">Ad</ins></div>' +
+      '<ytd-rich-item-renderer><ytd-ad-slot-renderer>Promo</ytd-ad-slot-renderer></ytd-rich-item-renderer>' +
+      '<ytd-rich-item-renderer>Video</ytd-rich-item-renderer>' +
+      '<div class="ad-wrapper"><div class="ad-slot">Ad</div><strong>Article</strong></div>';
+    main.append(block);
+    const [generic, sponsored, normal, mixed] = block.children;
+    assert(!generic.checkVisibility() && !sponsored.checkVisibility() &&
+      normal.checkVisibility() && mixed.lastChild.checkVisibility(), 'card collapsing or legitimate content');
     skip.hidden = false;
     await settle();
     assert(!skips && !wrong, 'clicked outside an ad');
@@ -74,6 +100,9 @@
     await settle();
     assert(skips === 3 && !wrong, 'role button on replacement player');
     apply(site, '', null);
+    const after = payload();
+    notify(after);
+    assert(after.adSlots, 'active slot filter after disable');
     const off = setup();
     document.dispatchEvent(new Event('yt-navigate-finish'));
     off.player.classList.add('ad-showing');

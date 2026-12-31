@@ -12,7 +12,7 @@ use std::{
 };
 use url::{Host, Url};
 use webview2_com::{
-    DOMContentLoadedEventHandler, ExecuteScriptCompletedHandler,
+    ContentLoadingEventHandler, DOMContentLoadedEventHandler, ExecuteScriptCompletedHandler,
     Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
     WebResourceRequestedEventHandler, take_pwstr,
 };
@@ -83,12 +83,18 @@ impl Rules {
             .parent()
             .context("Нет каталога приложения")?
             .join("plugins/lightning-adblock.json");
-        ensure!(
-            path.metadata()
-                .is_ok_and(|m| m.is_file() && m.len() <= 65536),
-            "Поместите lightning-adblock.json в папку plugins рядом с программой"
-        );
-        Self::parse(&fs::read_to_string(path)?)
+        // A legacy EXE-only upgrade can leave an old or missing manifest.
+        // Only the compiled, publisher-signed rules may substitute for it.
+        let embedded = crate::updates::companions::RULES;
+        if let Ok(meta) = path.symlink_metadata()
+            && meta.is_file()
+            && meta.len() <= 65536
+            && let Ok(data) = fs::read_to_string(path)
+            && data == embedded
+        {
+            return Self::parse(&data);
+        }
+        Self::parse(embedded)
     }
     fn parse(data: &str) -> Result<Self> {
         ensure!(
@@ -117,6 +123,15 @@ impl Rules {
             return None;
         }
         let host = url.host_str()?;
+        // Only dedicated ad hosts may match a media request. Never classify
+        // playback URLs by a path fragment, query parameter or file type.
+        if kind == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA {
+            return self
+                .domains
+                .iter()
+                .find(|d| matches_host(host, d))
+                .map(String::as_str);
+        }
         self.domains
             .iter()
             .find(|d| matches_host(host, d))
@@ -295,10 +310,7 @@ impl State {
         // responses from Lightning's existing security filters untouched.
         unsafe {
             args.ResourceContext(&mut kind)?;
-            if kind == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
-                || kind == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA
-                || args.Response().is_ok()
-            {
+            if kind == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT || args.Response().is_ok() {
                 return Ok(());
             }
             args.Request()?.Uri(&mut uri)?;
@@ -340,8 +352,8 @@ impl State {
         let enabled = self.active.get() && !self.exempt(site);
         let script = self.rules.script(site, enabled);
         let totals = self.totals.clone();
-        let done = ExecuteScriptCompletedHandler::create(Box::new(move |result, _| {
-            if result.is_err() {
+        let done = ExecuteScriptCompletedHandler::create(Box::new(move |result, value| {
+            if result.is_err() || value == "null" {
                 totals.borrow_mut().errors += 1;
             }
             Ok(())
@@ -357,6 +369,7 @@ pub struct Subscription {
     state: Rc<State>,
     filters: Vec<HSTRING>,
     request: Option<i64>,
+    loading: Option<i64>,
     dom: Option<i64>,
     completed: Option<i64>,
 }
@@ -373,6 +386,7 @@ impl Subscription {
             state: state.clone(),
             filters: Vec::new(),
             request: None,
+            loading: None,
             dom: None,
             completed: None,
         };
@@ -382,6 +396,21 @@ impl Subscription {
                 && handler_state.request(&core, &args).is_err()
             {
                 handler_state.totals.borrow_mut().errors += 1;
+            }
+            Ok(())
+        }));
+        // ContentLoading is the first point where Source identifies the new
+        // document. Apply site policy before waiting for deferred site scripts.
+        let early_state = state.clone();
+        let loading = ContentLoadingEventHandler::create(Box::new(move |core, args| {
+            if let (Some(core), Some(args)) = (core, args)
+                && early_state.active.get()
+            {
+                let mut error_page = windows_core::BOOL::default();
+                unsafe { args.IsErrorPage(&mut error_page)? };
+                if !error_page.as_bool() {
+                    early_state.style(&core);
+                }
             }
             Ok(())
         }));
@@ -426,6 +455,8 @@ impl Subscription {
             let mut token = 0;
             sub.core.add_WebResourceRequested(&request, &mut token)?;
             sub.request = Some(token);
+            sub.core.add_ContentLoading(&loading, &mut token)?;
+            sub.loading = Some(token);
             sub.core.add_DOMContentLoaded(&dom, &mut token)?;
             sub.dom = Some(token);
             sub.core.add_NavigationCompleted(&completed, &mut token)?;
@@ -447,6 +478,9 @@ impl Drop for Subscription {
         unsafe {
             if let Some(token) = self.request.take() {
                 let _ = self.core.remove_WebResourceRequested(token);
+            }
+            if let Some(token) = self.loading.take() {
+                let _ = self.core.remove_ContentLoading(token);
             }
             if let Some(token) = self.dom.take() {
                 let _ = self.core.remove_DOMContentLoaded(token);
@@ -512,6 +546,27 @@ mod tests {
         for path in ["/assets/ads/banner.js", "/static/ads/image.png"] {
             let url = Url::parse(&format!("https://example.org{path}")).unwrap();
             assert!(rules.rule(&url).is_some());
+        }
+    }
+    #[test]
+    fn media_requires_a_dedicated_ad_host() {
+        let rules = Rules::parse(DATA).unwrap();
+        let media = |s| {
+            rules.matching_rule(
+                &Url::parse(s).unwrap(),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
+            )
+        };
+        assert_eq!(
+            media("https://ads.youtube.com/test.mp4"),
+            Some("ads.youtube.com")
+        );
+        for url in [
+            "https://www.youtube.com/api/stats/ads",
+            "https://example.org/ads/movie.mp4",
+            "https://rr1.googlevideo.com/videoplayback?adformat=1",
+        ] {
+            assert!(media(url).is_none(), "{url}");
         }
     }
     #[test]

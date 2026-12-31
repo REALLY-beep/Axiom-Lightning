@@ -211,9 +211,11 @@
 #updates .versionBlock { justify-content:flex-start; padding:28px; margin-bottom:24px }
 .versionBlock img { width:62px; height:62px; filter:drop-shadow(0 3px 2px #0003) }
 .versionBlock span { color:var(--muted); font-size:14px }
-#updates .actions { margin-bottom:20px }
-#updates label { cursor:pointer; font-weight:600 }
-#updates label input { order:2 }
+#updateResult { padding-block:16px }
+#updateStatus { margin:0; font-weight:600; line-height:1.5; overflow-wrap:anywhere }
+#updateResult .footnote { margin-top:6px }
+#updatePreferences label { cursor:pointer }
+#updatePreferences label input { margin-inline-start:auto }
 dialog:is(#menu,#engines,#confirm,.corePanel) {
   background:var(--wash); border-radius:13px; border:1px solid var(--stroke);
   box-shadow:inset 0 1px var(--shine),0 10px 30px var(--dialog-shadow);
@@ -221,6 +223,12 @@ dialog:is(#menu,#engines,#confirm,.corePanel) {
 #menu { width:min(274px,92vw); padding:8px }
 #menu button,#engines button,.corePanel button { border-radius:7px }
 #menu button { padding-inline:11px; gap:12px }
+#menu #updateLink {
+  min-height:35px; height:auto; padding-block:8px; margin-bottom:5px;
+  background:var(--key); box-shadow:var(--key-shadow); font-weight:600; text-align:start;
+}
+#menu #updateLink .icon { color:currentColor }
+#menu #updateLink:hover { background:var(--address-bg) }
 #menu button:hover .icon,.corePanel button:hover .icon { color:var(--accent) }
 .panelTitle { margin-bottom:8px }
 .panelTitle h2 { font-size:18px; font-weight:600 }

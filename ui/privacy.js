@@ -79,8 +79,9 @@ const privacyUi = (() => {
       $('#agentAccessInfo').textContent = info.enabled
         ? 'Разрешён в отдельных окнах · Изменить режим' : 'Отключён · Выбрать режим';
     } else if (info.type === 'updates') {
-      $('#updateInfo').textContent = !info.enabled ? 'Проверка недоступна в этом режиме' :
-        info.automatic ? 'Проверять раз в сутки' : 'Проверять вручную';
+      $('#updateInfo').textContent = !info.enabled ? 'Обновления недоступны' :
+        info.error ? 'Ошибка обновления' : info.ready ? 'Обновление готово' :
+          info.automatic ? 'Проверка раз в сутки' : 'Ручная проверка';
     } else if (info.type === 'core') {
       const incognito = info.incognito;
       privateMode = incognito;

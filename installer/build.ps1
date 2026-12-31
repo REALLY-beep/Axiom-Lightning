@@ -5,7 +5,7 @@ param([Parameter(Mandatory)][string]$Destination)
 $ErrorActionPreference = 'Stop'
 if (![IO.Path]::IsPathFullyQualified($Destination)) { throw '-Destination must be an absolute path' }
 $destinationPath = (Get-Item -LiteralPath $Destination).FullName
-$version = '0.2.1'
+$version = '0.2.2'
 $inputZip = Join-Path $destinationPath "Axiom-Lightning-Core-$version-win-x64.zip"
 $outputMsi = Join-Path $destinationPath "Axiom-Lightning-Setup-$version-x64.msi"
 $stage = (New-Item -ItemType Directory -Path "$PSScriptRoot/../target/msi-$([Guid]::NewGuid().ToString('N'))").FullName
@@ -137,7 +137,7 @@ try {
 [uint32]$database = 0
 Confirm-Msi ([LightningMsi]::MsiOpenDatabase($msi, [IntPtr]3, [ref]$database)) 'Create MSI database'
 # This MSI uses a major upgrade. Keep UpgradeCode stable, change ProductCode per release.
-$product = '{F312E2ED-FE7B-4AB5-8E89-AE4D657F8557}'
+$product = '{787D9006-8BA4-4729-B2FB-96734B554FB4}'
 $upgrade = '{52C0F4B2-ADCE-43EF-98FE-C90BE69F0194}'
 Add-MsiTable Property 'Property|Value' 's72|l0' 'Property' @(
     "ProductCode|$product", "UpgradeCode|$upgrade", "ProductVersion|$version", 'ProductLanguage|1049', 'DefaultUIFont|Body',

@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $exe = Get-Item -LiteralPath 'target/release/axiom-lightning.exe'
 $version = $exe.VersionInfo.ProductVersion
-if ($version -notmatch '^0\.2\.1(?:\.0)?$' -or $exe.VersionInfo.ProductName -ne 'Axiom Lightning') {
+if ($version -notmatch '^0\.2\.2(?:\.0)?$' -or $exe.VersionInfo.ProductName -ne 'Axiom Lightning') {
     throw "Unexpected product or release version ($version)"
 }
 $payload = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe.FullName))
@@ -49,7 +49,7 @@ foreach ($crate in $crates) {
     }
 }
 $null = New-Item -ItemType Directory -Path $Destination -Force
-$stem = 'Axiom-Lightning-Core-0.2.1'
+$stem = 'Axiom-Lightning-Core-0.2.2'
 if ($withAdblock) {
     $null = New-Item -ItemType Directory -Path "$Destination/plugins" -Force
     Copy-Item -LiteralPath $rules -Destination "$Destination/plugins" -Force

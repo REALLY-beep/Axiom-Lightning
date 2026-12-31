@@ -1,126 +1,242 @@
-# Run via smoke.ps1 -UpgradeFixture -Run upgrade-qa.
-# A disposable older host, a one-use signing key and local data replace the
-# network for this test. Neither the release executable nor its profile is edited.
-function Test-LightningUpgrade {
-    $script:stage='Create isolated upgrade fixture'
-    if ($PreviousRelease) {
-        $old="$lightning/target/publish-v013-win64/axiom-lightning.exe"
-        $oldHash='B4774BCBC562300BA62CCF2232688EAAEB2F8EE1D21F8D775740BAC90648B339'
-        $script:exe=Join-Path $testRoot 'axiom-lightning.exe'
-        Copy-Item -LiteralPath $old -Destination $script:exe
-        if ((Get-FileHash $script:exe).Hash -ne $oldHash) {throw 'Expected the official 0.1.3 executable'}
-        OpenBrowser
-        OpenUpdatesSettings
-        $null=Await '0.1.4 offered by GitHub to 0.1.3' {
-            (ReadText (Find -id updateStatus)) -match 'Lightning 0\.1\.4 ' -and (Find -id downloadUpdate -kind Button)
-        }
-        Act (Find -id downloadUpdate -kind Button)
-        $null=Await 'verified release from GitHub' { Find -id installUpdate -kind Button }
-        Pass 'Published 0.1.3 discovered, downloaded and verified 0.1.4 on GitHub'
-    } else {
-    $build=(New-Item -ItemType Directory -Path "$testRoot/src-copy").FullName
-    foreach ($item in '.cargo','Cargo.toml','Cargo.lock','build.rs','src','ui','sdk') {
+# Run via smoke.ps1 -UpgradeFixture [-PreviousRelease | -LiveDownload].
+# The temporary host uses an isolated profile. The local fixture replaces HTTP
+# at build time and signs only a copy of the release executable.
+function New-UpgradeFixtureHost([string]$releaseExe, [string]$version, [string]$legacyRoot) {
+    $build = (New-Item -ItemType Directory -Path "$testRoot/src-copy").FullName
+    $bundleDocs = @('LICENSE','README.md','AGENT.md','THIRD_PARTY.md','SECURITY.md','TOOLS.md',
+        'ADBLOCK.md','DEPENDENCIES.md','QA.md','CONTRACT.md','UPDATES.md')
+    foreach ($item in @('.cargo','Cargo.toml','Cargo.lock','build.rs','src','ui','sdk','plugins') + $bundleDocs) {
         Copy-Item -LiteralPath "$lightning/$item" -Destination $build -Recurse
     }
-    $asset=(New-Item -ItemType Directory -Path "$testRoot/assets").FullName
-    $new=Copy-Item -LiteralPath $script:exe -Destination $asset -PassThru
-    $version=$new.VersionInfo.ProductVersion
-    if ($LiveDownload) {
-        if ($env:LIGHTNING_UPDATE_PUBLIC_KEY -notmatch '^[0-9a-f]{128}$') {throw 'Missing public key'}
-    } else {
-    $env:LIGHTNING_UPDATE_PUBLIC_KEY = & "$lightning/sign-release.ps1" -TestOnly -Exe $new.FullName -Version $version
-    if ($env:LIGHTNING_UPDATE_PUBLIC_KEY.Length -ne 128) {throw 'Test key not available'}
-    $sigPath=$new.FullName+'.sig'
-    $sig=[IO.File]::ReadAllBytes($sigPath)
-    $sig[0]=$sig[0] -bxor 1
-    [IO.File]::WriteAllBytes($sigPath,$sig)
-    $metadata=@{tag_name="v$version";draft=$false;prerelease=$false;assets=@(
-        @{name=$new.Name;state='uploaded';size=$new.Length},
-        @{name=$new.Name+'.sig';state='uploaded';size=64}
-    )}
-    $metadata|ConvertTo-Json -Depth 4|Set-Content "$asset/release.json" -Encoding utf8NoBOM
-    @'
-pub(super) fn get(path:&str,limit:usize,api:bool)->anyhow::Result<Option<Vec<u8>>> {
-    let dir=std::env::current_exe()?.parent().unwrap().join("assets");
-    let name=if api {
+    Copy-Item -LiteralPath "$legacyRoot/plugins/lightning-adblock.json" -Destination "$build/plugins/lightning-adblock.json" -Force
+
+    $publicKey = $env:LIGHTNING_UPDATE_PUBLIC_KEY
+    if (!$LiveDownload) {
+        $asset = (New-Item -ItemType Directory -Path "$testRoot/assets").FullName
+        $signer = "$lightning/sign-release.ps1"
+        if ($MsiFixture) {
+            Set-FixtureChannel "$build/src/updates/msi.rs" "$build/src/updates/msi.rs"
+            $signer = "$build/sign-release.ps1"
+            Set-FixtureChannel "$lightning/sign-release.ps1" $signer
+            $new = New-FixtureMsi $version $releaseExe $setup.New $asset
+        } else {
+            $new = Copy-Item -LiteralPath $releaseExe -Destination "$asset/axiom-lightning.exe" -PassThru
+        }
+        $publicKey = & $signer -TestOnly -Exe $new.FullName -Version $version
+        $sigPath = $new.FullName + '.sig'
+        $validSignature = [IO.File]::ReadAllBytes($sigPath)
+        $badSignature = [byte[]]$validSignature.Clone()
+        $badSignature[0] = $badSignature[0] -bxor 1
+        [IO.File]::WriteAllBytes($sigPath, $badSignature)
+        $releasePath = Join-Path $asset 'release.json'
+        @{tag_name = "v$version"; draft = $false; prerelease = $false; assets = @(
+            @{name = $new.Name; state = 'uploaded'; size = $new.Length},
+            @{name = $new.Name + '.sig'; state = 'uploaded'; size = 64}
+        )} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $releasePath -Encoding utf8NoBOM
+        @'
+pub(super) fn get(path: &str, limit: usize, api: bool) -> anyhow::Result<Option<Vec<u8>>> {
+    let dir = std::env::current_exe()?.parent().unwrap().join("assets");
+    let name = if api {
         assert_eq!(path, "/repos/REALLY-beep/Axiom-Lightning/releases/latest");
         "release.json"
     } else {
         assert!(path.starts_with("/REALLY-beep/Axiom-Lightning/releases/download/v"));
         path.rsplit('/').next().unwrap()
     };
-    let bytes=std::fs::read(dir.join(name))?;
-    assert!(bytes.len()<=limit);
+    let bytes = std::fs::read(dir.join(name))?;
+    assert!(bytes.len() <= limit);
     Ok(Some(bytes))
 }
-'@ | Set-Content "$build/src/updates/http.rs" -Encoding utf8NoBOM
+'@ | Set-Content -LiteralPath "$build/src/updates/http.rs" -Encoding utf8NoBOM
     }
+    if ($publicKey -notmatch '^[0-9a-f]{128}$') { throw 'Expected a publisher or one-use test public key' }
+
     foreach ($manifest in 'Cargo.toml','Cargo.lock') {
-        $text=Get-Content -Raw "$build/$manifest"
-        $text=$text -replace '(name = "axiom-lightning"\r?\n)version = "[0-9.]+"', '${1}version = "0.1.1"'
-        $text|Set-Content "$build/$manifest" -Encoding utf8NoBOM
+        $path = Join-Path $build $manifest
+        $text = Get-Content -Raw -LiteralPath $path
+        $versionPattern = '(name = "axiom-lightning"\r?\n)version = "[0-9.]+"'
+        if ($text -notmatch $versionPattern) { throw "Could not set the older version in $manifest" }
+        $text -replace $versionPattern, '${1}version = "0.2.1"' | Set-Content -LiteralPath $path -Encoding utf8NoBOM
     }
-    Add-Content "$build/Cargo.toml" -Value @('','[[bin]]','name = "lightning-update-test"','path = "src/main.rs"')
-    Push-Location $build
+    Add-Content -LiteralPath "$build/Cargo.toml" -Value @('','[[bin]]','name = "lightning-update-test"','path = "src/main.rs"')
+
+    $previousKey = $env:LIGHTNING_UPDATE_PUBLIC_KEY
+    Push-Location -LiteralPath $build
     try {
-        cargo build --locked --offline --target-dir "$lightning/target" --release --bin lightning-update-test
+        $env:LIGHTNING_UPDATE_PUBLIC_KEY = $publicKey
+        cargo build --locked --offline --target-dir "$lightning/target" --release --features adblock --bin lightning-update-test | Out-Host
         if ($LASTEXITCODE) { throw 'Could not build the older test host' }
-    } finally { Pop-Location }
-    $script:exe=Join-Path $testRoot 'axiom-lightning.exe'
+    } finally {
+        $env:LIGHTNING_UPDATE_PUBLIC_KEY = $previousKey
+        Pop-Location
+    }
     Copy-Item -LiteralPath "$lightning/target/release/lightning-update-test.exe" -Destination $script:exe
-    $oldHash=(Get-FileHash $script:exe).Hash
+    if (!$LiveDownload) {
+        return @{ AssetFiles = @($releasePath, $new.FullName, $sigPath); SignaturePath = $sigPath; ValidSignature = $validSignature }
+    }
+}
+
+function ReplyToUpgrade([bool]$install) {
+    if ($script:browser.Path -ne (Join-Path $testRoot 'axiom-lightning.exe') -or
+        $script:browser.HasExited) { throw 'Not the running isolated test host' }
+    Act (Find -id installUpdate -kind Button)
+    $null = Await "confirmation for install=$install in the isolated fixture" {
+        [LightningQaInput]::ReplyToFixture($script:browser.Id, $install)
+    }
+}
+
+function Test-LightningUpgrade {
+    $script:stage = 'Create isolated upgrade fixture'
+    $releaseExe = $script:exe
+    $version = (Get-Item -LiteralPath $releaseExe).VersionInfo.ProductVersion -replace '^(\d+\.\d+\.\d+)\.0$', '${1}'
+    if ($version -ne '0.2.2') { throw "Expected the 0.2.2 release build, found $version" }
+    $legacyRoot = Join-Path $lightning 'dist/0.2.1'
+    $script:exe = Join-Path $testRoot 'axiom-lightning.exe'
+    $cache = Join-Path $profile 'pending-update.bin'
+    if ($PreviousRelease) {
+        $old = Join-Path $legacyRoot 'axiom-lightning.exe'
+        $publishedHash = '85153DC8F1C08FAD7F3D880378F290ECC41651EC6294A7C0714D282E897D9381'
+        if ((Get-FileHash -LiteralPath $old).Hash -ne $publishedHash) { throw 'Expected the published 0.2.1 executable' }
+        Copy-Item -LiteralPath $old -Destination $script:exe
+    } else {
+        $updateFixture = New-UpgradeFixtureHost $releaseExe $version $legacyRoot
+    }
+    $oldHash = (Get-FileHash -LiteralPath $script:exe).Hash
+    $result.previous_binary_sha256 = $oldHash
+
+    $rulesRelative = 'plugins/lightning-adblock.json'
+    $templateRelative = 'sdk/plugin-template.json'
+    $legacyRules = Join-Path $legacyRoot $rulesRelative
+    $installedRules = Join-Path $testRoot $rulesRelative
+    $installedTemplate = Join-Path $testRoot $templateRelative
+    $previousRulesHash = (Get-FileHash -LiteralPath $legacyRules).Hash
+    $expectedRulesHash = (Get-FileHash -LiteralPath (Join-Path $lightning $rulesRelative)).Hash
+    $expectedTemplateHash = (Get-FileHash -LiteralPath (Join-Path $lightning $templateRelative)).Hash
+    if ($previousRulesHash -eq $expectedRulesHash) { throw 'The old and new AdBlock rules must differ for this fixture' }
+    $null = New-Item -ItemType Directory -Path (Join-Path $testRoot 'plugins')
+    Copy-Item -LiteralPath $legacyRules -Destination $installedRules
+    $null = New-Item -ItemType Directory -Path (Join-Path $testRoot 'sdk')
+    Copy-Item -LiteralPath "$legacyRoot/plugin-template.json" -Destination $installedTemplate
+    if ($MsiFixture) { Install-OldFixture }
+
     OpenBrowser
     OpenUpdatesSettings
-    $null=Await 'automatic discovery of a newer signed release' { Find -id downloadUpdate -kind Button }
-    Act (Find -id downloadUpdate -kind Button)
-    if ($LiveDownload) {
-        $null=Await 'verification of the real GitHub release signature' { Find -id installUpdate -kind Button }
+    ConfirmAutomaticUpdates $true
+    if ((Get-FileHash -LiteralPath $installedRules).Hash -ne $previousRulesHash) { throw 'The old host must start with the 0.2.1 AdBlock rules' }
+    $userFile = Join-Path $profile 'user-test.txt'
+    [IO.File]::WriteAllText($userFile, "Created before update: $([Guid]::NewGuid())")
+    $userHash = (Get-FileHash -LiteralPath $userFile).Hash
+
+    if ($PreviousRelease) {
+        $download = Await 'published 0.2.2 offered by GitHub to 0.2.1' {
+            if ((ReadText (Find -id updateStatus)) -match 'Lightning 0\.2\.2\b') {
+                Find -id downloadUpdate -kind Button
+            }
+        } -TimeoutSeconds 60
+        Act $download
+        $null = Await 'published 0.2.2 signature verified by 0.2.1' { Find -id installUpdate -kind Button } -TimeoutSeconds 60
+        if (Test-Path -LiteralPath $cache) { throw 'The public 0.2.1 scenario should use its original in-memory download' }
+        Pass 'Published 0.2.1 discovers, downloads and verifies the published 0.2.2 from GitHub'
+    } elseif ($LiveDownload) {
+        $null = Await 'verification of the live GitHub release signature' { Find -id installUpdate -kind Button } -TimeoutSeconds 60
         Snapshot '00-live-verified'
-        Pass 'The older test host discovered, downloaded and verified the public release without installing it'
+        Pass 'The older host automatically downloads and verifies the published release before installation'
         CloseBrowser
         return
+    } else {
+        $retry = Await 'automatic download rejects the damaged signature and offers retry' {
+            if ((ReadText (Find -id updateStatus)) -match 'Подпись не прошла проверку|Установка заблокирована') {
+                Find -id downloadUpdate -kind Button
+            }
+        }
+        if ((Find -id installUpdate -kind Button) -or (Test-Path -LiteralPath $cache) -or
+            (Get-FileHash -LiteralPath $script:exe).Hash -ne $oldHash) { throw 'Invalid update was offered, cached, or installed' }
+        Snapshot '00-rejected'
+        Pass 'Automatic background download rejects a damaged signature and preserves the original EXE'
+        [IO.File]::WriteAllBytes($updateFixture.SignaturePath, $updateFixture.ValidSignature)
+        Act $retry
+        $null = Await 'successful signature verification and persisted update' {
+            (Find -id installUpdate -kind Button) -and (Test-Path -LiteralPath $cache -PathType Leaf)
+        }
+        Pass 'Retry verifies the corrected signature and keeps the signed package on disk'
     }
-    $null=Await 'signature rejection' { (ReadText (Find -id updateStatus)) -match 'Установка заблокирована' }
-    if ((Find -id installUpdate) -or (Get-FileHash $script:exe).Hash -ne $oldHash) {throw 'Invalid signature accepted'}
-    Snapshot '00-rejected'
-    Pass 'An incorrect signature blocks installation without changing the EXE'
-    $sig[0]=$sig[0] -bxor 1
-    [IO.File]::WriteAllBytes($sigPath,$sig)
-    Act (Find -id downloadUpdate -kind Button)
-    $null=Await 'successful signature verification' { Find -id installUpdate -kind Button }
-    }
-    $oldVersion=(Get-Item $script:exe).VersionInfo.ProductVersion
+
     Snapshot '01-verified'
-    foreach ($answer in '7','6') {
-        Act (Find -id installUpdate -kind Button)
-        if ($script:browser.Path -ne (Join-Path $testRoot 'axiom-lightning.exe')) {throw 'Not the test host'}
-        $null=Await "confirmation $answer in the isolated fixture" {
-            [LightningQaInput]::ReplyToFixture($script:browser.Id, $answer -eq '6')
-        }
-        if($answer -eq '7') {
-            Start-Sleep -Milliseconds 450
-            if($script:browser.HasExited -or (Get-FileHash $script:exe).Hash -ne $oldHash) {throw 'Cancel failed'}
-            Pass 'Declining installation keeps the original browser running'
-        }
+    ReplyToUpgrade $false
+    $null = Await 'the declined dialog closes and the original settings return' {
+        !$script:browser.HasExited -and
+        ![LightningQaInput]::UpdatePromptVisible($script:browser.Id) -and
+        (Find -id installUpdate -kind Button)
     }
-    if(!$script:browser.WaitForExit(12000) -or $script:browser.ExitCode -ne 0) {throw 'Host did not exit cleanly'}
-    $replacement=Await 'verified binary running with the original test profile' {
-        $path=Join-Path $profile 'instance.json'
-        if(Test-Path $path) {
-            $ready=Get-Content $path -Raw|ConvertFrom-Json
-            $p=Get-Process -Id $ready.pid -ErrorAction SilentlyContinue
-            if($p -and $p.Path -eq $script:exe -and $p.MainWindowHandle -ne [IntPtr]::Zero) {return $p}
-        }
+    $backup = $script:exe + '.previous-0.2.1.exe'
+    if ((Get-FileHash -LiteralPath $script:exe).Hash -ne $oldHash -or (Test-Path -LiteralPath $backup)) {
+        throw 'Declining installation changed the EXE or created a backup'
     }
-    $script:browser=$replacement
+    Pass 'Declining installation keeps the original browser running'
+
+    if (!$PreviousRelease) {
+        CloseBrowser
+        # Release short-lived MSI automation records before taking the fixture offline.
+        [GC]::Collect()
+        [GC]::WaitForPendingFinalizers()
+        Remove-Item -LiteralPath $updateFixture.AssetFiles
+        if (@($updateFixture.AssetFiles | Where-Object { Test-Path -LiteralPath $_ }).Count) {
+            throw 'Local HTTP fixture files still exist'
+        }
+        if (!(Test-Path -LiteralPath $cache -PathType Leaf)) { throw 'The pending package did not survive shutdown' }
+        OpenBrowser
+        $null = Await 'the old host restores settings and verifies the cache with no HTTP assets' {
+            (Address) -ceq 'about:preferences' -and
+            (ReadText (Find -id updateStatus)) -match 'Версия 0\.2\.2\b' -and
+            (Find -id installUpdate -kind Button)
+        }
+        if ((Get-FileHash -LiteralPath $script:exe).Hash -ne $oldHash) { throw 'The restarted host installed without consent' }
+        Pass 'The original EXE restarts and offers the cached signed package with every HTTP fixture file missing'
+        Snapshot '02-offline-cached'
+    }
+
+    # The input and expected SDK templates currently match. Remove only the
+    # disposable installed copy so the final hash proves it was restored.
+    Remove-Item -LiteralPath $installedTemplate
+    $previousPid = $script:browser.Id
+    ReplyToUpgrade $true
+    if (!$script:browser.WaitForExit(12000) -or $script:browser.ExitCode -ne 0) { throw 'The original host did not exit cleanly' }
+
+    $replacement = Await 'the verified binary with the original test profile' {
+        $instance = Join-Path $profile 'instance.json'
+        if (Test-Path -LiteralPath $instance) {
+            try { $ready = Get-Content -Raw -LiteralPath $instance | ConvertFrom-Json } catch { return }
+            if ($ready.ready -and $ready.pid -ne $previousPid) {
+                $process = Get-Process -Id $ready.pid -ErrorAction SilentlyContinue
+                if ($process -and $process.Path -eq $script:exe -and $process.MainWindowHandle -ne [IntPtr]::Zero) { $process }
+            }
+        }
+    } -TimeoutSeconds 30
+    $script:browser = $replacement
     # Retain the process handle so ExitCode is available after the window closes.
-    $null=$replacement.Handle
-    $script:handle=$replacement.MainWindowHandle
-    $script:window=[System.Windows.Automation.AutomationElement]::FromHandle($script:handle)
-    if ((Get-FileHash $script:exe).Hash -ne $result.binary_sha256 -or
-        (Get-FileHash ($script:exe+".previous-$oldVersion.exe")).Hash -ne $oldHash) { throw 'Swap or backup hash mismatch' }
-    $null=Await 'restored settings tab' { (Address) -ceq 'about:preferences' -and (Find -id autoUpdates) }
-    Snapshot '02-restarted'
-    Pass 'Accepted update restarts the actual release, restores the settings tab and preserves the old EXE'
+    $null = $replacement.Handle
+    $script:handle = $replacement.MainWindowHandle
+    $script:window = [System.Windows.Automation.AutomationElement]::FromHandle($script:handle)
+    $script:stage = 'Verify the replacement, backup, bundled assets and profile file'
+    $actual = [ordered]@{
+        exe = (Get-FileHash -LiteralPath $script:exe).Hash
+        backup = (Get-FileHash -LiteralPath $backup).Hash
+        adblock = (Get-FileHash -LiteralPath $installedRules).Hash
+        sdk_template = (Get-FileHash -LiteralPath $installedTemplate).Hash
+        user_file = (Get-FileHash -LiteralPath $userFile).Hash
+    }
+    if ($MsiFixture) {
+        $engine = New-Object -ComObject WindowsInstaller.Installer
+        if ($engine.ProductState($setup.New) -ne 5 -or $engine.ProductState($setup.Old) -eq 5 -or
+            $engine.ProductInfo($setup.New,'InstallLocation').TrimEnd('\') -ne $testRoot.TrimEnd('\')) { throw 'MSI registration mismatch' }
+        Pass 'The new Windows Installer product replaced the old one in the same test folder'
+    }
+    $result.upgrade_hashes = $actual
+    if ($actual.exe -ne $result.binary_sha256 -or $actual.backup -ne $oldHash -or
+        $actual.adblock -ne $expectedRulesHash -or $actual.sdk_template -ne $expectedTemplateHash -or
+        $actual.user_file -ne $userHash) { throw 'EXE, backup, AdBlock rules, SDK template or user file hash mismatch' }
+    $null = Await 'restored Updates settings tab' { (Address) -ceq 'about:preferences' -and (Find -id autoUpdates) }
+    Snapshot '03-restarted'
+    Pass 'Accepting restarts the expected release, updates AdBlock rules, restores the SDK template and preserves the profile file and EXE backup'
     CloseBrowser
 }

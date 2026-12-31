@@ -10,7 +10,7 @@ pwsh -NoProfile -STA -File ./qa/plugin-sdk.ps1 -Example rhythm -Run sdk-rhythm
 
 Сценарий выбирает JSON в штатном диалоге, проверяет отмену и выдачу разрешений, команды в двух окнах и сохранение состояния. Откройте badge-1.png и badge-2.png в каталоге результата, чтобы сверить визуальную метку.
 
-## Проверки 0.2.1
+## Проверки 0.2.2
 
 ~~~powershell
 pwsh -NoProfile -STA -File ./qa/profiles-ui.ps1 -Run profiles
@@ -31,7 +31,23 @@ pwsh -NoProfile -STA -File ./qa/video.ps1 -Run video-on -Seconds 24 -Enabled
 В отдельном процессе откройте диалог из собранного MSI. Установка программы и регистрация в Windows при этом не выполняются. Оба сценария вызывают штатное действие `AppSearch` до проверки диалога или распаковки. Для поиска предыдущей папки через реестр нужна пустая таблица `Signature`. Без неё Windows Installer возвращает ошибку 2228 ещё до диалога. Административное извлечение само по себе пропускает этот шаг. После проверки поиска сценарий `installer.ps1` сверяет содержимое MSI и ZIP.
 
 ~~~powershell
-$dest = Join-Path $PWD 'dist/0.2.1'
+$dest = Join-Path $PWD 'dist/0.2.2'
 pwsh -NoProfile -STA -File ./qa/installer-ui.ps1 -Destination $dest
 pwsh -NoProfile -STA -File ./qa/installer.ps1 -Destination $dest
+~~~
+
+## Проверка обновления
+
+Запускайте из корня проекта по очереди после сборки release EXE. Для тестового перехода используется отдельная копия исходников, временный ключ и чистый профиль. Вариант с MSI регистрирует тестовые продукты Windows Installer с отдельными идентификаторами, проверяет обновление и удаляет тестовую установку.
+
+~~~powershell
+pwsh -NoProfile -STA -File ./qa/smoke.ps1 -UpgradeFixture -Run update-portable
+pwsh -NoProfile -STA -File ./qa/smoke.ps1 -UpgradeFixture -MsiFixture -Run update-msi
+pwsh -NoProfile -STA -File ./qa/smoke.ps1 -UpdatesOnly -Run update-settings
+~~~
+
+Пока 0.2.2 является последним стабильным релизом, переход через публичный GitHub можно проверить с подлинным файлом dist/0.2.1/axiom-lightning.exe. Сценарий работает с копией в тестовом каталоге.
+
+~~~powershell
+pwsh -NoProfile -STA -File ./qa/smoke.ps1 -UpgradeFixture -PreviousRelease -Run update-public
 ~~~

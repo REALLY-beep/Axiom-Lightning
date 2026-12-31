@@ -817,16 +817,42 @@ function showActive(previous, tab, fresh = false) {
 
 $('#autoUpdates').onchange = event => send('auto_updates', {enabled:event.target.checked});
 function renderUpdates(info) {
+  const {enabled, automatic, version, ready, busy, error, last} = info;
+  const retryDownload = !busy && !ready && version && error === 'download';
+  const install = enabled && ready && !busy;
   $('#currentVersion').textContent = info.current;
-  $('#autoUpdates').checked = info.automatic;
-  $('#autoUpdates').disabled = !info.enabled;
-  $('#updateStatus').textContent = (info.version ? 'Lightning ' + info.version + ' · ' : '') + info.status;
-  $('#lastCheck').textContent = info.last ? 'Последняя проверка — ' + new Date(info.last * 1000).toLocaleString('ru-RU') : '';
-  $('#checkUpdates').disabled = !info.enabled || info.busy || info.ready;
-  $('#downloadUpdate').hidden = !info.enabled || !info.version || info.busy || info.ready;
-  $('#installUpdate').hidden = !info.ready;
-  $('#updateLink').hidden = !info.enabled || !info.version;
-  $('#menuButton').classList.toggle('available', !$('#updateLink').hidden);
+  $('#autoUpdates').checked = automatic;
+  $('#autoUpdates').disabled = !enabled;
+  $('#updatePreferences').hidden = $('#updatePolicy').hidden = !enabled;
+
+  const status = $('#updateStatus');
+  const detail = enabled && version ? 'Версия ' + version + ' · ' + info.status : info.status;
+  if (status.textContent !== detail) status.textContent = detail;
+  const lastCheck = $('#lastCheck');
+  lastCheck.hidden = !last;
+  if (last) lastCheck.textContent = 'Последняя проверка — ' + new Date(last * 1000).toLocaleString('ru-RU');
+
+  const check = $('#checkUpdates'), retry = $('#downloadUpdate'), installButton = $('#installUpdate');
+  $('#updateActions').hidden = !enabled;
+  $('#updateInstallHint').hidden = !install;
+  check.hidden = !enabled || ready || Boolean(retryDownload);
+  check.disabled = !enabled || busy || ready;
+  check.textContent = error ? 'Повторить проверку' : 'Проверить обновления';
+  retry.hidden = !enabled || !retryDownload;
+  installButton.hidden = !install;
+  installButton.textContent = error === 'install' ? 'Повторить установку…' : 'Установить и перезапустить…';
+
+  const link = $('#updateLink'), trigger = $('#menuButton');
+  let offer = '';
+  if (enabled) {
+    if (error) offer = 'Ошибка обновления';
+    else if (ready) offer = 'Обновление готово';
+    else if (version) offer = busy ? 'Подготовка обновления…' : 'Обновление доступно';
+  }
+  link.hidden = !offer;
+  $('#updateLinkLabel').textContent = offer;
+  trigger.classList.toggle('available', Boolean(offer));
+  trigger.ariaLabel = trigger.title = offer ? 'Меню · ' + offer : 'Меню';
 }
 
 window.lightning = {

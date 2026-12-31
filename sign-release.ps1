@@ -26,7 +26,7 @@ param(
     [string]$KeyPath = (Join-Path $env:LOCALAPPDATA 'AxiomLightning/Publisher/update-p256.dpapi'),
     [Parameter(Mandatory, ParameterSetName = 'Sign')]
     [Parameter(Mandatory, ParameterSetName = 'Test')]
-    [string]$Exe,
+    [Alias('Msi')][string]$Exe,
     [Parameter(Mandatory, ParameterSetName = 'Sign')]
     [Parameter(Mandatory, ParameterSetName = 'Test')]
     [ValidatePattern('\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z')]
@@ -74,25 +74,51 @@ try {
     }
 
     $artifact = Get-Item -LiteralPath $Exe
-    if ($artifact.Name -cne 'axiom-lightning.exe') { throw 'Unexpected asset name.' }
+    $isSetup = $artifact.Name -ceq "Axiom-Lightning-Setup-$Version-x64.msi"
+    if (!$isSetup -and $artifact.Name -cne 'axiom-lightning.exe') { throw 'Unexpected asset name.' }
+    if ($artifact.LinkType -or $artifact.Length -gt 32MB) { throw 'Unexpected asset type or size.' }
     $inputFile = [IO.File]::OpenRead($artifact.FullName)
     try {
-        $info = $artifact.VersionInfo
-        if ($info.ProductName -cne 'Axiom Lightning' -or $info.ProductVersion -notin @($Version, "$Version.0")) {
-            throw 'Product or version mismatch.'
-        }
         $bytes = [IO.File]::ReadAllBytes($artifact.FullName)
-        $pe = [BitConverter]::ToUInt32($bytes, 0x3c)
-        if ([BitConverter]::ToUInt16($bytes, 0) -ne 0x5a4d -or
-            [BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550 -or
-            [BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664 -or
-            [BitConverter]::ToUInt16($bytes, $pe + 24) -ne 0x20b) {
-            throw 'Expected a Windows x64 executable.'
+        if ($isSetup) {
+            $engine = New-Object -ComObject WindowsInstaller.Installer
+            $db = $engine.OpenDatabase($artifact.FullName,0)
+            $summary = $db.SummaryInformation(0)
+            try {
+                $view = $db.OpenView('SELECT * FROM Property')
+                $null = $view.Execute()
+                $props = @{}
+                while ($row = $view.Fetch()) { $props[$row.StringData(1)] = $row.StringData(2) }
+                $null = $view.Close()
+                if ($props.ProductName -cne 'Axiom Lightning' -or $props.ProductVersion -cne $Version -or
+                    $props.UpgradeCode -ne '{52C0F4B2-ADCE-43EF-98FE-C90BE69F0194}' -or
+                    $summary.Property(7) -notlike 'x64;*') {
+                    throw 'Unexpected MSI product, platform, channel or version.'
+                }
+            } finally {
+                foreach ($obj in $view,$summary,$db,$engine) {
+                    if ($obj) { $null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($obj) }
+                }
+            }
+            $domain = 'msi-v1'
+        } else {
+            $domain = 'update-v1'
+            $info = $artifact.VersionInfo
+            if ($info.ProductName -cne 'Axiom Lightning' -or $info.ProductVersion -notin @($Version, "$Version.0")) {
+                throw 'Product or version mismatch.'
+            }
+            $pe = [BitConverter]::ToUInt32($bytes, 0x3c)
+            if ([BitConverter]::ToUInt16($bytes, 0) -ne 0x5a4d -or
+                [BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550 -or
+                [BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664 -or
+                [BitConverter]::ToUInt16($bytes, $pe + 24) -ne 0x20b) {
+                throw 'Expected a Windows x64 executable.'
+            }
         }
         # Keep this domain and field order in sync with src/updates/signature.rs.
         $hash = [IncrementalHash]::CreateHash([HashAlgorithmName]::SHA256)
         try {
-            $hash.AppendData([Text.Encoding]::ASCII.GetBytes("Axiom Lightning/windows-x64/update-v1`0$Version`0"))
+            $hash.AppendData([Text.Encoding]::ASCII.GetBytes("Axiom Lightning/windows-x64/$domain`0$Version`0"))
             $hash.AppendData($bytes)
             $digest = $hash.GetHashAndReset()
         } finally { $hash.Dispose() }

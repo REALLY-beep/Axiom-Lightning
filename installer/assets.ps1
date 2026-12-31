@@ -7,9 +7,11 @@ $dest = (Get-Item -LiteralPath $Destination).FullName
 $exe = Get-Item -LiteralPath "$dest/axiom-lightning.exe"
 $version = (Get-Content -LiteralPath "$root/Cargo.toml" | Select-String -Pattern '^version = "([0-9.]+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
 if (!$version -or $exe.VersionInfo.ProductVersion -notin @($version,"$version.0")) {throw 'Wrong release version'}
-if ((Get-Item -LiteralPath "$dest/axiom-lightning.exe.sig").Length -ne 64) {throw 'Missing signature'}
+foreach ($signature in 'axiom-lightning.exe.sig',"Axiom-Lightning-Setup-$version-x64.msi.sig") {
+    if ((Get-Item -LiteralPath "$dest/$signature").Length -ne 64) { throw "Missing signature $signature" }
+}
 $names = @(
-    "Axiom-Lightning-Setup-$version-x64.msi","Axiom-Lightning-Core-$version-win-x64.zip",
+    "Axiom-Lightning-Setup-$version-x64.msi","Axiom-Lightning-Setup-$version-x64.msi.sig","Axiom-Lightning-Core-$version-win-x64.zip",
     "Axiom-Lightning-Core-$version-source.zip",'axiom-lightning.exe','axiom-lightning.exe.sig',
     'PLUGIN_AGENT_GUIDE.md','plugin-template.json','rhythm.json','manifest.schema.json',
     'lightning-adblock.json','LICENSE','THIRD_PARTY.md',"Axiom-Lightning-Notices-$version.zip"

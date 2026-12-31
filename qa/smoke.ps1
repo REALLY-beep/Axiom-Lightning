@@ -10,11 +10,13 @@ param(
     [switch]$AdBlockOnly,
     [switch]$UpdatesOnly,
     [switch]$UpgradeFixture,
+    [switch]$MsiFixture,
     [switch]$LiveDownload,
     [switch]$PreviousRelease
 )
 
 $ErrorActionPreference = 'Stop'
+if ($MsiFixture -and (!$UpgradeFixture -or $LiveDownload -or $PreviousRelease)) { throw 'MSI fixtures only support local upgrade tests' }
 if ($LiveDownload -and !$UpgradeFixture) { throw 'Use -LiveDownload only with -UpgradeFixture' }
 if ($PreviousRelease -and (!$UpgradeFixture -or $LiveDownload)) { throw 'Use -PreviousRelease only with -UpgradeFixture' }
 if ($MenuOutsideClick -and !$MenuOnly) { throw 'Use -MenuOutsideClick only with -MenuOnly' }
@@ -59,14 +61,14 @@ $toggle = [System.Windows.Automation.TogglePattern]::Pattern
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $textPattern = [System.Windows.Automation.TextPattern]::Pattern
 
-function Await([string]$description, [scriptblock]$test) {
+function Await([string]$description, [scriptblock]$test, [int]$TimeoutSeconds = 12) {
     $script:stage = $description
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         $found = try { & $test } catch [System.Windows.Automation.ElementNotAvailableException] { $null }
         if ($found) { return $found }
         Start-Sleep -Milliseconds 120
-    } while ($timer.Elapsed.TotalSeconds -lt 12)
+    } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
     throw "Timed out waiting for $description"
 }
 
@@ -489,6 +491,10 @@ function CheckUpdates {
 
 try {
     if ($UpgradeFixture) {
+        if ($MsiFixture) {
+            . "$PSScriptRoot/upgrade-msi.ps1"
+            New-SetupFixture
+        }
         . "$PSScriptRoot/upgrade.ps1"
         Test-LightningUpgrade
         $result.status = 'passed'
@@ -644,6 +650,7 @@ try {
         $null = $script:browser.CloseMainWindow()
         if (!$script:browser.WaitForExit(3000)) { $script:browser.Kill($true) }
     }
+    if ($MsiFixture) { Remove-FixtureProducts }
     if ($fixture) { $fixture.Dispose() }
     $result | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $resultDirectory 'result.json')
 }

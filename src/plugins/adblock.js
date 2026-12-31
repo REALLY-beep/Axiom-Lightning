@@ -1,8 +1,11 @@
 ((site, css, watchPlayer) => {
-  if (location.hostname !== site || !document.documentElement) return;
+  if (location.hostname !== site || window.top !== window) return false;
   const key = Symbol.for('lightning.adblock');
   const old = document[key];
-  if (old && old.css === css && document.adoptedStyleSheets.includes(old.sheet)) return true;
+  if (old && old.css === css) {
+    if (!document.adoptedStyleSheets.includes(old.sheet)) document.adoptedStyleSheets.push(old.sheet);
+    return true;
+  }
   if (old) old.controller.abort();
   if (!css) return true;
 

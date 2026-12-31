@@ -9,7 +9,7 @@ pub fn configured() -> bool {
     PUBLIC.is_some_and(|key| key.len() == 128 && key.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-pub fn verify(exe: &[u8], version: &str, signature: &[u8]) -> Result<()> {
+pub fn verify(exe: &[u8], version: &str, signature: &[u8], msi: bool) -> Result<()> {
     ensure!(configured(), "Нет публичного ключа издателя");
     ensure!(signature.len() == 64, "Неверный размер подписи");
     let key = PUBLIC.unwrap();
@@ -19,8 +19,13 @@ pub fn verify(exe: &[u8], version: &str, signature: &[u8]) -> Result<()> {
     for (i, b) in blob[8..].iter_mut().enumerate() {
         *b = u8::from_str_radix(&key[2 * i..2 * i + 2], 16)?;
     }
+    let domain: &[u8] = if msi {
+        b"Axiom Lightning/windows-x64/msi-v1\0"
+    } else {
+        b"Axiom Lightning/windows-x64/update-v1\0"
+    };
     let digest = Sha256::new()
-        .chain_update(b"Axiom Lightning/windows-x64/update-v1\0")
+        .chain_update(domain)
         .chain_update(version.as_bytes())
         .chain_update([0])
         .chain_update(exe)
@@ -49,7 +54,7 @@ pub fn verify(exe: &[u8], version: &str, signature: &[u8]) -> Result<()> {
 mod tests {
     #[test]
     fn rejects_invalid_signatures() {
-        assert!(super::verify(b"invalid", "9.9.9", &[0; 64]).is_err());
-        assert!(super::verify(b"invalid", "9.9.9", &[]).is_err());
+        assert!(super::verify(b"invalid", "9.9.9", &[0; 64], false).is_err());
+        assert!(super::verify(b"invalid", "9.9.9", &[], true).is_err());
     }
 }

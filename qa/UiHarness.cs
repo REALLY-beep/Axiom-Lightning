@@ -41,7 +41,20 @@ public static class LightningQaInput
             && buttonOwner == pid && PostMessage(item, 0x00F5, IntPtr.Zero, IntPtr.Zero);
     }
 
+    public static bool UpdatePromptVisible(int pid) => FindUpdatePrompt(pid) != IntPtr.Zero;
+
     public static bool ReplyToFixture(int pid, bool allow)
+    {
+        IntPtr hwnd = FindUpdatePrompt(pid);
+        if (hwnd == IntPtr.Zero) return false;
+        IntPtr item = GetDlgItem(hwnd, allow ? 6 : 7);
+        return item != IntPtr.Zero && GetWindowThreadProcessId(item, out int owner) != 0 &&
+               // Send the selected button command directly to this test dialog.
+               // BM_CLICK can be ignored when another application has focus.
+               owner == pid && PostMessage(hwnd, 0x0111, (IntPtr)(allow ? 6 : 7), item);
+    }
+
+    private static IntPtr FindUpdatePrompt(int pid)
     {
         foreach (IntPtr hwnd in ProcessWindows(pid))
         {
@@ -51,11 +64,9 @@ public static class LightningQaInput
             GetClassName(hwnd, kind, kind.Capacity);
             if (title.ToString() != "Обновление Axiom Lightning" || kind.ToString() != "#32770")
                 continue;
-            IntPtr item = GetDlgItem(hwnd, allow ? 6 : 7);
-            if (item != IntPtr.Zero && GetWindowThreadProcessId(item, out int owner) != 0 && owner == pid)
-                return PostMessage(item, 0x00f5, IntPtr.Zero, IntPtr.Zero);
+            return hwnd;
         }
-        return false;
+        return IntPtr.Zero;
     }
     [DllImport("user32", CharSet = CharSet.Unicode)]
     static extern int GetWindowText(IntPtr hwnd, System.Text.StringBuilder title, int length);

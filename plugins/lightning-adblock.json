@@ -1,6 +1,6 @@
 {
   "id": "lightning.adblock",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "domains": [
     "doubleclick.net", "googlesyndication.com", "googleadservices.com",
     "adservice.google.com", "googletagservices.com", "ads.pubmatic.com",
@@ -8,10 +8,17 @@
     "adsrvr.org", "rubiconproject.com",
     "ads.yahoo.com", "amazon-adsystem.com", "ads.twitter.com",
     "ads.linkedin.com", "ads.reddit.com", "ad.mail.ru", "an.yandex.ru",
-    "ads.adfox.ru", "adservice.google.ru", "adservice.google.co.uk", "ads.youtube.com"
+    "ads.adfox.ru", "adservice.google.ru", "adservice.google.co.uk", "ads.youtube.com",
+    "adservice.google.ca", "adservice.google.de",
+    "adservice.google.kz", "adserver.adtechus.com", "ads.yieldmo.com"
   ],
   "paths": ["/ads/", "/adserver/", "/pagead/", "/adverts/", "/advertisements/", "/assets/ads/", "/static/ads/"],
-  "hide": [".ad-banner", ".adsbygoogle", ".advertisement-banner", ".ad-slot", ".ad-container", "#ad-banner", "#ad-leaderboard"],
+  "hide": [".ad-banner", ".adsbygoogle", ".advertisement-banner", ".ad-slot", ".ad-container", "#ad-banner", "#ad-leaderboard",
+    "ins[data-ad-client][data-ad-slot]", "[id^='div-gpt-ad-']", "iframe[id^='google_ads_iframe_']",
+    "iframe[src^='https://googleads.g.doubleclick.net/']", "iframe[src^='https://tpc.googlesyndication.com/']",
+    ".ad-wrapper:has(> .ad-slot:only-child)", ".ad-wrapper:has(> ins.adsbygoogle:only-child)",
+    ".advertisement-slot", ".ad-placeholder", "[data-ad-unit-path]", "[data-google-query-id][id^='gpt-']"
+  ],
   "youtubeEndpoints": [
     "/get_midroll_info", "/youtubei/v1/player/ad_break", "/api/stats/ads"
   ],
@@ -23,6 +30,13 @@
     "ytm-ad-slot-renderer", "ytm-promoted-sparkles-web-renderer", "ytm-companion-slot-renderer",
     "#movie_player .ytp-ad-overlay-container", "#movie_player .ytp-ad-image-overlay",
     "#movie_player .ytp-ad-player-overlay-instream-info", "#movie_player .ytp-ad-button-link",
-    "#movie_player .ytp-ad-action-interstitial-action-button"
+    "#movie_player .ytp-ad-action-interstitial-action-button", "#movie_player .ytp-ad-player-overlay-layout__ad-info-container",
+    "#movie_player .ytp-ad-player-overlay-layout__ad-info-container--bottom-left",
+    "#movie_player .ytp-ad-player-overlay-layout__ad-info-container--top-left",
+    "#movie_player .ytp-ad-player-overlay-instream-ad-info", "#movie_player .ytp-ad-visit-advertiser-button",
+    "ytd-rich-item-renderer:has(ytd-ad-slot-renderer)", "ytd-rich-item-renderer:has(ytd-in-feed-ad-layout-renderer)",
+    "ytd-rich-section-renderer:has(> #content > ytd-banner-promo-renderer:only-child)",
+    "ytd-promoted-sparkles-text-search-renderer", "ytd-search-pyv-renderer", "ytd-statement-banner-renderer:has(a[href^='/premium'])",
+    "ytd-mealbar-promo-renderer:has(a[href^='/premium'])", "ytm-promoted-video-renderer"
   ]
 }

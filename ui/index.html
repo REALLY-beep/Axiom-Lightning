@@ -76,7 +76,7 @@
       <span id="profileBadge"></span>
       <span id="privateMark" hidden>Инкогнито</span>
     </button>
-    <button id="menuButton" data-icon="more" aria-label="Меню" aria-haspopup="dialog"></button>
+    <button id="menuButton" data-icon="more" aria-label="Меню" aria-haspopup="dialog" aria-expanded="false" aria-controls="menu"></button>
   </header>
   <nav id="bookmarksBar" aria-label="Панель закладок" hidden>
     <button id="aiButton" data-icon="spark" aria-label="Вкладки ИИ" aria-haspopup="dialog" aria-expanded="false" aria-controls="aiPanel" aria-describedby="aiCount" hidden>
@@ -267,7 +267,7 @@
             <label><span data-artwork="filter"></span><input type="checkbox" id="adblockToggle" aria-describedby="adblockHint">AdBlock</label>
             <button id="adblockRefresh" data-icon="reload">Обновить статистику</button>
           </div>
-          <p id="adblockHint">Изменения сразу действуют на новые запросы и баннеры. Для уже загруженной рекламы обновите страницу. Встроенная в видео и непропускаемая реклама может остаться.</p>
+          <p id="adblockHint">Блокирует рекламные запросы, убирает баннеры и рекламные карточки. Если видео уже открыто, обновите страницу. Часть видеорекламы может остаться.</p>
           <div class="actions">
             <strong id="adblockStats" role="status"></strong>
             <span id="adblockSkipped"></span>
@@ -333,15 +333,23 @@
       </section>
       <section id="updates" hidden>
         <div class="versionBlock"><img alt="" src="./lightning.svg"><div><h3>Axiom Lightning</h3><span>Версия <b id="currentVersion"></b></span></div></div>
-        <p id="updateStatus" role="status" aria-live="polite"></p>
-        <div class="actions">
-          <button id="checkUpdates" data-cmd="check_updates" disabled>Проверить обновления</button>
-          <button class="primary" id="downloadUpdate" data-cmd="download_update" hidden>Скачать</button>
-          <button class="primary" id="installUpdate" data-cmd="install_update" hidden>Установить и перезапустить</button>
+        <div class="controlGroup" id="updateResult">
+          <p id="updateStatus" role="status">Загрузка сведений об обновлениях…</p>
+          <p id="lastCheck" class="footnote" hidden></p>
+          <p id="updateInstallHint" class="footnote" hidden>Сохраните незавершённую работу перед установкой и перезапуском.</p>
+          <div class="actions" id="updateActions" hidden>
+            <button id="checkUpdates" data-cmd="check_updates" disabled>Проверить обновления</button>
+            <button class="primary" id="downloadUpdate" data-cmd="download_update" hidden>Повторить скачивание</button>
+            <button class="primary" id="installUpdate" data-cmd="install_update" aria-describedby="updateInstallHint" hidden>Установить и перезапустить…</button>
+          </div>
         </div>
-        <p id="lastCheck"></p>
-        <label><input id="autoUpdates" type="checkbox">Проверять обновления раз в сутки</label>
-        <p>Источник — GitHub Releases · REALLY-beep/Axiom-Lightning. Скачивание и установка требуют вашего подтверждения.</p>
+        <div class="controlGroup" id="updatePreferences" hidden>
+          <label class="settingRow">
+            <span>Проверять обновления раз в сутки</span>
+            <input id="autoUpdates" type="checkbox" aria-describedby="updatePolicy" disabled>
+          </label>
+        </div>
+        <p id="updatePolicy" class="footnote" hidden>Lightning скачивает новую версию из GitHub Releases и проверяет её подпись. Установку и перезапуск нужно подтвердить.</p>
       </section>
     </div>
     <output id="feedback" role="status" hidden></output>
@@ -354,7 +362,7 @@
     <button id="searchOptions" data-icon="settings">Настройки поиска</button>
   </dialog>
   <dialog id="menu" aria-label="Меню">
-    <button id="updateLink" data-section="updates" data-icon="download" hidden>Обновление доступно</button>
+    <button id="updateLink" data-section="updates" data-icon="download" hidden><span id="updateLinkLabel"></span></button>
     <button data-cmd="new_tab" data-icon="plus">Новая вкладка<kbd>Ctrl + T</kbd></button>
     <button data-cmd="new_window" data-icon="window">Новое окно<kbd>Ctrl + N</kbd></button>
     <button id="incognitoButton" data-icon="private" hidden>Новое окно инкогнито</button>

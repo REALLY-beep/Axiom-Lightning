@@ -49,7 +49,7 @@ fn restart_id<'a>(base: &Path, selected: &'a Path) -> Result<Option<&'a str>> {
     Ok(Some(id))
 }
 
-fn validate(exe: &[u8], version: &str, sig: &[u8]) -> Result<()> {
+pub(super) fn validate(exe: &[u8], version: &str, sig: &[u8], msi: bool) -> Result<()> {
     ensure!(
         version.len() <= 64 && newer(version),
         "Ожидается более новая версия"
@@ -58,8 +58,15 @@ fn validate(exe: &[u8], version: &str, sig: &[u8]) -> Result<()> {
         exe.len() <= MAX_EXE && sig.len() == 64,
         "Неверный размер обновления"
     );
-    ensure!(is_x64_exe(exe), "Ожидается приложение Windows x64");
-    signature::verify(exe, version, sig)
+    if msi {
+        ensure!(
+            exe.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
+            "Ожидается установщик Windows"
+        );
+    } else {
+        ensure!(is_x64_exe(exe), "Ожидается приложение Windows x64");
+    }
+    signature::verify(exe, version, sig, msi)
 }
 
 fn is_x64_exe(bytes: &[u8]) -> bool {
@@ -99,7 +106,7 @@ fn backup_path(target: &Path) -> Result<PathBuf> {
 }
 
 /// Запрещаем запись и переименование до окончания проверки/запуска.
-fn pinned(path: &Path) -> Result<File> {
+pub(super) fn pinned(path: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ.0)
@@ -117,21 +124,21 @@ fn pinned(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn contents(file: &File) -> Result<Vec<u8>> {
+pub(super) fn contents(file: &File) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     file.take(MAX_EXE as u64 + 1).read_to_end(&mut data)?;
     ensure!(data.len() <= MAX_EXE, "Слишком большой файл приложения");
     Ok(data)
 }
 
-fn checked(path: &Path, expected: &[u8]) -> Result<File> {
+pub(super) fn checked(path: &Path, expected: &[u8]) -> Result<File> {
     let file = pinned(path)?;
     ensure!(contents(&file)? == expected, "Файл приложения изменён");
     Ok(file)
 }
 
 /// Не открываем существующие временные файлы на запись даже при повторной попытке.
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -157,11 +164,17 @@ fn backup(target: &Path, bytes: &[u8]) -> Result<(PathBuf, File)> {
 }
 
 /// Вызывается после подтверждения и сохранения сессии. После успеха хост должен выйти.
-pub fn launch(exe: &[u8], version: &str, signature: &[u8], profile: &Path) -> Result<()> {
-    validate(exe, version, signature)?;
+pub fn launch(pkg: &super::Package, profile: &Path) -> Result<()> {
+    let (exe, version, signature) = (&pkg.bytes, &pkg.version, &pkg.signature);
+    validate(exe, version, signature, pkg.msi)?;
+    ensure!(
+        pkg.msi == super::msi::installed_here(),
+        "Место установки изменилось, перезапустите приложение"
+    );
     let base = crate::profile::Profile::location()?;
     let id = restart_id(&base, profile)?;
     let target = env::current_exe()?;
+    ensure_single_instance(&target)?;
     let host = pinned(&target)?;
     let (helper, _guard) = backup(&target, &contents(&host)?)?;
     let mut child = Command::new(helper)
@@ -176,7 +189,7 @@ pub fn launch(exe: &[u8], version: &str, signature: &[u8], profile: &Path) -> Re
     // Весь пакет передаётся по закрытому каналу. До подтверждения помощник
     // должен открыть HANDLE родителя, проверить пакет и сбросить его на диск.
     let mut input = child.stdin.take().context("Нет канала обновления")?;
-    input.write_all(&[version.len() as u8])?;
+    input.write_all(&[u8::from(pkg.msi), version.len() as u8])?;
     input.write_all(version.as_bytes())?;
     input.write_all(signature)?;
     input.write_all(exe)?;
@@ -188,6 +201,60 @@ pub fn launch(exe: &[u8], version: &str, signature: &[u8], profile: &Path) -> Re
         .context("Нет ответа помощника")?
         .read_exact(&mut ready)?;
     ensure!(ready == [1], "Помощник не смог подготовить обновление");
+    Ok(())
+}
+
+// A separate profile, an app window or an agent may still own this EXE.
+// Check before the current profile exits. Never ask MSI to close other apps.
+fn ensure_single_instance(target: &Path) -> Result<()> {
+    let name = target.file_name().context("Не найдено имя браузера")?;
+    let target = target.canonicalize()?;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: snapshot and process handles are owned, all buffers stay
+    // in scope, and lengths passed to Windows are in UTF-16 code units.
+    unsafe {
+        let snapshot = Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?);
+        Process32FirstW(*snapshot, &mut entry)?;
+        loop {
+            let n = entry
+                .szExeFile
+                .iter()
+                .position(|&ch| ch == 0)
+                .unwrap_or(entry.szExeFile.len());
+            if entry.th32ProcessID != process::id()
+                && OsString::from_wide(&entry.szExeFile[..n]).eq_ignore_ascii_case(name)
+                && let Ok(handle) = OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION,
+                    false,
+                    entry.th32ProcessID,
+                )
+            {
+                let process = Owned::new(handle);
+                let mut buf = vec![0u16; 32768];
+                let mut len = buf.len() as u32;
+                if QueryFullProcessImageNameW(
+                    *process,
+                    Default::default(),
+                    PWSTR(buf.as_mut_ptr()),
+                    &mut len,
+                )
+                .is_ok()
+                {
+                    let other = PathBuf::from(OsString::from_wide(&buf[..len as usize]));
+                    ensure!(
+                        !other.canonicalize().is_ok_and(|path| path == target),
+                        "Закройте другие профили и окна приложений Lightning, затем повторите установку"
+                    );
+                }
+            }
+            if Process32NextW(*snapshot, &mut entry).is_err() {
+                break;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -238,16 +305,16 @@ fn wait_for_shutdown(process: HANDLE) -> Result<()> {
     Ok(())
 }
 
-struct Staged(PathBuf);
+pub(super) struct Staged(PathBuf);
 
 impl Staged {
-    fn new(target: &Path, bytes: &[u8]) -> Result<Self> {
+    pub(super) fn new(target: &Path, bytes: &[u8]) -> Result<Self> {
         let path = target.with_extension(format!("exe.update-{}.tmp", process::id()));
         write_new(&path, bytes)?;
         Ok(Self(path))
     }
 
-    fn replace(mut self, target: &Path, old: &[u8], new: &[u8]) -> Result<()> {
+    pub(super) fn replace(mut self, target: &Path, old: &[u8], new: &[u8]) -> Result<()> {
         // Оба файла находятся на одном томе. При отказе переименования (например,
         // запущена другая копия браузера) исходный EXE остаётся на месте.
         checked(&self.0, new)?;
@@ -292,7 +359,10 @@ fn apply(
     Ok(())
 }
 
-fn receive(mut reader: impl Read) -> Result<Vec<u8>> {
+fn receive(mut reader: impl Read, msi: bool) -> Result<Vec<u8>> {
+    let mut kind = [0];
+    reader.read_exact(&mut kind)?;
+    ensure!(kind[0] == u8::from(msi), "Неверный тип обновления");
     let mut len = [0];
     reader.read_exact(&mut len)?;
     let mut version = vec![0; len[0] as usize];
@@ -301,7 +371,7 @@ fn receive(mut reader: impl Read) -> Result<Vec<u8>> {
     reader.read_exact(&mut sig)?;
     let mut exe = Vec::new();
     reader.take(MAX_EXE as u64 + 1).read_to_end(&mut exe)?;
-    validate(&exe, std::str::from_utf8(&version)?, &sig)?;
+    validate(&exe, std::str::from_utf8(&version)?, &sig, msi)?;
     Ok(exe)
 }
 
@@ -322,11 +392,18 @@ pub fn run_if_helper() -> Result<bool> {
         let current = pinned(&target)?;
         let old = contents(&current)?;
         let guard = checked(&helper, &old)?;
-        let new = receive(io::stdin().lock())?;
-        let staged = Staged::new(&target, &new)?;
-        Ok((parent, target, current, guard, old, new, staged))
+        let msi = super::msi::manages(&target);
+        let new = receive(io::stdin().lock(), msi)?;
+        let staged = if msi {
+            let path = target.with_extension(format!("update-{}.msi", process::id()));
+            write_new(&path, &new)?;
+            Staged(path)
+        } else {
+            Staged::new(&target, &new)?
+        };
+        Ok((parent, target, current, guard, old, new, staged, msi))
     };
-    let (parent, target, current, _guard, old, new, staged) = match prepare() {
+    let (parent, target, current, _guard, old, new, staged, msi) = match prepare() {
         Ok(data) => data,
         Err(err) => {
             // До подтверждения ошибку показывает сам браузер. Не блокируем
@@ -340,7 +417,7 @@ pub fn run_if_helper() -> Result<bool> {
     io::stdout().flush()?;
     wait_for_shutdown(*parent)?;
     drop(current);
-    apply(&target, staged, &old, &new, |exe| {
+    let start = |exe: &Path| {
         let mut restart = Command::new(exe);
         if let Ok(id) = env::var(RESTART_ID)
             && crate::library::valid_id(&id)
@@ -355,7 +432,21 @@ pub fn run_if_helper() -> Result<bool> {
             .stdout(Stdio::null())
             .spawn()
             .map(|_| ())
-    })?;
+    };
+    if msi {
+        let _package = checked(&staged.0, &new)?;
+        checked(&target, &old)?;
+        if let Err(err) = super::msi::install(&target, &staged.0) {
+            if let Ok(_original) = checked(&target, &old) {
+                let _ = start(&target);
+            }
+            return Err(err);
+        }
+        let _installed = pinned(&target)?;
+        start(&target).context("Запустите обновлённый Lightning из меню Пуск")?;
+    } else {
+        apply(&target, staged, &old, &new, start)?;
+    }
     Ok(true)
 }
 

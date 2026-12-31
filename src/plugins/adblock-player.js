@@ -1,11 +1,35 @@
 (signal => {
-  // Only use the skip control the player actually offers. Never touch
-  // streams, player data, the media clock, volume, or playback state.
+  // Filter only ad slot lists from a playable watch page before the player
+  // consumes them. Never replace site APIs, intercept fetch/JSON, or touch
+  // access decisions, playback URLs, media controls or the video clock.
+  function filterSlots(response) {
+    if (response?.playabilityStatus?.status !== 'OK') return false;
+    for (const key of ['adPlacements', 'adSlots', 'playerAds']) {
+      const entry = Object.getOwnPropertyDescriptor(response, key);
+      if (entry?.configurable && Array.isArray(entry.value)) Reflect.deleteProperty(response, key);
+    }
+    return true;
+  }
+  const initial = () => filterSlots(window.ytInitialPlayerResponse);
+  if (!initial() && document.readyState === 'loading') {
+    const parser = new MutationObserver(() => { if (initial()) parser.disconnect(); });
+    parser.observe(document, {childList: true, subtree: true});
+    document.addEventListener('DOMContentLoaded', () => {
+      parser.disconnect();
+      initial();
+    }, {once: true, signal});
+    signal.addEventListener('abort', () => parser.disconnect(), {once: true});
+  }
+  document.addEventListener('yt-page-data-fetched', event => {
+    filterSlots(event.detail?.pageData?.playerResponse);
+  }, {capture: true, signal});
+
+  // Fallback only for ads already rendered with an accessible skip button.
   const selector = [
     'button.ytp-skip-ad-button', 'button.ytp-ad-skip-button-modern', 'button.ytp-ad-skip-button',
     '.ytp-skip-ad-button[role="button"]', '.ytp-ad-skip-button-modern[role="button"]',
     '.ytp-ad-skip-button[role="button"]', '.ytp-ad-skip-button-slot button[aria-label="Пропустить рекламу"]',
-    '.ytp-ad-skip-button-slot button[aria-label="Skip Ads"]', '.ytp-ad-skip-button-slot button[aria-label="Skip Ad"]'
+    '.ytp-ad-skip-button-slot button[aria-label="Пропустить"]', '.ytp-ad-skip-button-slot button[aria-label="Skip Ads"]', '.ytp-ad-skip-button-slot button[aria-label="Skip Ad"]'
   ].join(',');
   let player, frame, clicked;
   const advertising = () => player?.classList.contains('ad-showing') || player?.classList.contains('ad-interrupting');
@@ -32,7 +56,7 @@
           record.target.matches('[disabled],[aria-disabled="true"],[hidden]')) clicked?.delete(record.target);
     }
     if (records.some(({type, attributeName, target, addedNodes}) => {
-      if (type === 'childList') return Array.from(addedNodes).some(node => node.nodeType === 1);
+      if (type === 'childList') return addedNodes.length > 0 || target === player;
       return attributeName !== 'style' || target.matches(selector) || target.querySelector(selector);
     })) schedule();
   });
@@ -52,6 +76,13 @@
     schedule();
   }
   const state = new MutationObserver(update);
+  // A countdown may end without any attribute change. Re-check on media
+  // progress only during an ad, and bind a replaced player on first playback.
+  document.addEventListener('timeupdate', event => {
+    if (event.target.localName !== 'video') return;
+    if (!player?.isConnected) bind();
+    else if (advertising() && player.contains(event.target)) schedule();
+  }, {capture: true, signal});
   function bind() {
     const next = document.getElementById('movie_player');
     if (next !== player) {
