@@ -588,7 +588,17 @@ adSave.onclick = () => {
   adPending = adSites.value;
   send('adblock_exceptions', {exceptions});
 };
-function renderAdblock({settings,version,blocked,excepted,byRule,error,errors}) {
+function adblockEngineInfo(enabled, backend, lists) {
+  if (!enabled) return {label:'Движок: не загружен', degraded:false, rows:[]};
+  if (backend === 'legacy') return {label:'Базовый движок · расширенные списки недоступны', degraded:true, rows:[]};
+  if (backend === 'off') return {label:'Движок: не запущен', degraded:true, rows:[]};
+  const rows = (Array.isArray(lists) ? lists : []).filter(list => list &&
+    typeof list.title === 'string' && typeof list.upstream_version === 'string').map(list =>
+    `${list.title} · версия ${list.upstream_version}`);
+  return {label:typeof backend === 'string' && backend ? 'Движок: ' + backend : 'Движок: нет данных',
+    degraded:!rows.length, rows};
+}
+function renderAdblock({settings,version,blocked,excepted,byRule,error,errors,backend,lists}) {
   $('#adblockPanel').hidden = false;
   adToggle.checked = settings.enabled;
   const replace = adSites.value === adSaved || (!error && adSites.value === adPending);
@@ -598,7 +608,14 @@ function renderAdblock({settings,version,blocked,excepted,byRule,error,errors}) 
   adSave.disabled = adSites.value === adSaved;
   $('#adblockStats').textContent = 'Заблокировано запросов: ' + blocked;
   $('#adblockSkipped').textContent = 'Пропущено по исключениям: ' + excepted;
-  $('#adblockState').textContent = settings.enabled ? 'Включён · правила ' + version : 'Выключен';
+  $('#adblockState').textContent = settings.enabled ? (version ? 'Включён · базовые правила ' + version : 'Включён') : 'Выключен';
+  const engine = adblockEngineInfo(settings.enabled, backend, lists);
+  const engineStatus = $('#adblockBackend');
+  engineStatus.textContent = engine.label;
+  engineStatus.dataset.degraded = String(engine.degraded);
+  const activeLists = $('#adblockLists');
+  activeLists.replaceChildren(...engine.rows.map(label => element('li', label)));
+  activeLists.hidden = !engine.rows.length;
   $('#adblockError').hidden = !error && !errors;
   $('#adblockError').textContent = error || (errors ? 'Ошибки фильтра за этот запуск: ' + errors : '');
   const rows = Object.entries(byRule).sort((a,b) => b[1] - a[1]);

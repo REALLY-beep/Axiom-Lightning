@@ -1,6 +1,9 @@
 //! Optional first-party adapter. Rule data is separate from the EXE. Only the
 //! shipped revision is trusted. No list updates or third-party script execution.
+#[path = "adblock_engine.rs"]
+mod engine;
 use anyhow::{Context, Result, ensure};
+use engine::ListEngine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -9,11 +12,12 @@ use std::{
     fs,
     path::Path,
     rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
 };
 use url::{Host, Url};
 use webview2_com::{
     ContentLoadingEventHandler, DOMContentLoadedEventHandler, ExecuteScriptCompletedHandler,
-    Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
+    Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler, SourceChangedEventHandler,
     WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows_core::{HSTRING, Interface, PWSTR, w};
@@ -159,16 +163,43 @@ impl Rules {
     fn rule(&self, url: &Url) -> Option<&str> {
         self.matching_rule(url, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT)
     }
+    #[cfg(test)]
     fn css(&self, site: &str) -> String {
-        let mut selectors = self.hide.clone();
+        self.css_with_plan(site, None)
+    }
+    fn css_with_plan(&self, site: &str, plan: Option<&engine::CosmeticPlan>) -> String {
+        let mut selectors = if plan.is_some_and(|p| p.generichide) {
+            Vec::new()
+        } else {
+            self.hide.clone()
+        };
         if matches_host(site, "youtube.com") {
             selectors.extend(self.youtube_hide.iter().cloned());
         }
-        format!("{}{{display:none!important}}", selectors.join(","))
+        if let Some(plan) = plan {
+            selectors.retain(|s| !plan.exceptions.contains(s));
+        }
+        let mut css = if selectors.is_empty() {
+            String::new()
+        } else {
+            format!("{}{{display:none!important}}", selectors.join(","))
+        };
+        if let Some(plan) = plan {
+            css.push_str(&plan.css);
+        }
+        css
     }
+    #[cfg(test)]
     fn script(&self, site: &str, enabled: bool) -> String {
-        // Only the public video site gets the player observer. Send no site
-        // exceptions, browsing data, host objects or IPC to the document.
+        self.script_with_plan(site, enabled, None)
+    }
+    fn script_with_plan(
+        &self,
+        site: &str,
+        enabled: bool,
+        plan: Option<&engine::CosmeticPlan>,
+    ) -> String {
+        // Only the public video site gets the audited first-party player observer.
         let player = if enabled
             && matches!(
                 site.trim_end_matches('.'),
@@ -179,7 +210,7 @@ impl Rules {
             "null"
         };
         let css = if enabled {
-            self.css(site)
+            self.css_with_plan(site, plan)
         } else {
             String::new()
         };
@@ -203,6 +234,7 @@ type Totals = Rc<RefCell<Counts>>;
 pub struct Plugin {
     pub settings: Settings,
     rules: Option<Rc<Rules>>,
+    lists: Option<Rc<ListEngine>>,
     totals: Totals,
     pub error: Option<String>,
 }
@@ -222,6 +254,7 @@ impl Plugin {
         let mut plugin = Self {
             settings: Settings::default(),
             rules: None,
+            lists: None,
             totals: Totals::default(),
             error: None,
         };
@@ -232,32 +265,50 @@ impl Plugin {
     }
     pub fn configure(&mut self, root: &Path, settings: Settings, persist: bool) -> Result<()> {
         let mut settings = settings.normalize()?;
-        let rules = if settings.enabled {
-            match Rules::read() {
-                Ok(data) => Some(Rc::new(data)),
-                Err(e) => {
-                    if !persist {
-                        settings.enabled = false;
-                        self.settings = settings;
+        let (rules, lists, warning) = if settings.enabled {
+            // Reuse one immutable engine when only the allowlist changes.
+            if let Some(rules) = &self.rules {
+                (Some(rules.clone()), self.lists.clone(), self.error.clone())
+            } else {
+                let rules = match Rules::read() {
+                    Ok(data) => Rc::new(data),
+                    Err(e) => {
+                        if !persist {
+                            settings.enabled = false;
+                            self.settings = settings;
+                        }
+                        return Err(e);
                     }
-                    return Err(e);
-                }
+                };
+                let (lists, warning) = match ListEngine::read() {
+                    Ok(engine) => (Some(Rc::new(engine)), None),
+                    Err(e) => (
+                        None,
+                        Some(format!(
+                            "Расширенные списки недоступны. Работают базовые правила. {e}"
+                        )),
+                    ),
+                };
+                (Some(rules), lists, warning)
             }
         } else {
-            None
+            (None, None, None)
         };
         if persist {
             crate::profile::write_json(&root.join("adblock.json"), &settings)?;
         }
         self.settings = settings;
         self.rules = rules;
-        self.error = None;
+        self.lists = lists;
+        self.error = warning;
         Ok(())
     }
     pub fn status(&self) -> Value {
         let totals = self.totals.borrow();
         json!({"type":"adblock","settings":self.settings,"error":self.error,
             "version":self.rules.as_ref().map(|r|&r.version),
+            "backend":if self.lists.is_some() { "adblock-rust 0.14.0" } else if self.rules.is_some() { "legacy" } else { "off" },
+            "lists":self.lists.as_ref().map(|e|&e.versions),
             "blocked":totals.by_rule.values().sum::<u64>(),"excepted":totals.excepted,
             "byRule":totals.by_rule,"errors":totals.errors})
     }
@@ -265,6 +316,8 @@ impl Plugin {
         let rules = self.rules.as_ref()?;
         let state = Rc::new(State {
             rules: rules.clone(),
+            lists: self.lists.clone(),
+            generation: Cell::new(0),
             exceptions: self.settings.exceptions.clone(),
             totals: self.totals.clone(),
             active: Cell::new(true),
@@ -278,8 +331,12 @@ impl Plugin {
         }
     }
 }
+static NEXT_COSMETIC_GENERATION: AtomicU64 = AtomicU64::new(1);
+
 struct State {
     rules: Rc<Rules>,
+    lists: Option<Rc<ListEngine>>,
+    generation: Cell<u64>,
     exceptions: Vec<String>,
     totals: Totals,
     active: Cell<bool>,
@@ -306,25 +363,44 @@ impl State {
         }
         let mut kind = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
         let mut uri = PWSTR::null();
-        // SAFETY: UI apartment, event-scoped args. Leave navigations and
-        // responses from Lightning's existing security filters untouched.
+        let mut method = PWSTR::null();
+        // SAFETY: UI apartment, event-scoped args. Never replace a security
+        // response or intercept an ambiguous document/worker request.
         unsafe {
             args.ResourceContext(&mut kind)?;
-            if kind == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT || args.Response().is_ok() {
+            if (kind != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA
+                && engine::request_type(kind).is_none())
+                || args.Response().is_ok()
+            {
                 return Ok(());
             }
-            args.Request()?.Uri(&mut uri)?;
+            let request = args.Request()?;
+            request.Method(&mut method)?;
+            request.Uri(&mut uri)?;
         }
+        let method = take_pwstr(method);
         let Ok(url) = Url::parse(&take_pwstr(uri)) else {
-            return Ok(());
-        };
-        let Some(rule) = self.rules.matching_rule(&url, kind) else {
             return Ok(());
         };
         let Some(page) = source(core) else {
             return Ok(());
         };
-        if self.exempt(page.host_str().unwrap_or_default()) {
+        let exempt = self.exempt(page.host_str().unwrap_or_default());
+        let legacy = self.rules.matching_rule(&url, kind);
+        let rule = if kind == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA {
+            // Never apply imported rules to media, titles or shared CDN URLs.
+            legacy
+        } else if let Some(lists) = &self.lists {
+            lists.reason(&url, &page, kind, &method, legacy)
+        } else {
+            legacy
+        };
+        let Some(rule) = rule else {
+            return Ok(());
+        };
+        if exempt {
+            // Keep counters of requests that would have matched, but the user's
+            // exception takes priority over every filter before any interception.
             self.totals.borrow_mut().excepted += 1;
             return Ok(());
         }
@@ -346,11 +422,25 @@ impl State {
             .or_default() += 1;
         Ok(())
     }
-    fn style(&self, core: &ICoreWebView2) {
+    fn style(self: &Rc<Self>, core: &ICoreWebView2, scan: bool) {
         let Some(page) = source(core) else { return };
         let Some(site) = page.host_str() else { return };
         let enabled = self.active.get() && !self.exempt(site);
-        let script = self.rules.script(site, enabled);
+        let plan = if enabled {
+            self.lists.as_ref().map(|lists| lists.cosmetics(&page))
+        } else {
+            None
+        };
+        let generation = NEXT_COSMETIC_GENERATION.fetch_add(1, Ordering::Relaxed);
+        self.generation.set(generation);
+        let base = self.rules.script_with_plan(site, enabled, plan.as_ref());
+        // Match the exact URL to avoid applying stale SPA rules. The separate
+        // generic stylesheet is cleared whenever the page policy changes.
+        let script = format!(
+            "(()=>{{if(location.href!=={})return false;{};return {base};}})()",
+            json!(page.as_str()),
+            generic_style(&page, "", generation, true)
+        );
         let totals = self.totals.clone();
         let done = ExecuteScriptCompletedHandler::create(Box::new(move |result, value| {
             if result.is_err() || value == "null" {
@@ -361,15 +451,92 @@ impl State {
         if unsafe { core.ExecuteScript(&HSTRING::from(script), &done) }.is_err() {
             self.totals.borrow_mut().errors += 1;
         }
+        if scan && plan.is_some_and(|p| !p.generichide) {
+            self.scan_generic(core, page, generation);
+        }
     }
+    fn scan_generic(self: &Rc<Self>, core: &ICoreWebView2, page: Url, generation: u64) {
+        // One local, bounded scan on DOM readiness/SPA changes. No webpage-to-
+        // host channel, text extraction, timers or polling. Never retain DOM data.
+        let script = format!(
+            "(()=>{{if(window.top!==window||location.href!=={})return null;const classes=new Set(),ids=new Set(),walker=document.createTreeWalker(document,NodeFilter.SHOW_ELEMENT);let n,count=0,scanned=0;while((n=walker.nextNode())&&count++<4096){{if(n.id&&n.id.length<=128&&ids.size<1024)ids.add(n.id);for(const c of n.classList){{if(++scanned>8192||classes.size>=2048)break;if(c.length<=128)classes.add(c)}}}}return {{classes:[...classes],ids:[...ids]}};}})()",
+            json!(page.as_str())
+        );
+        let weak = Rc::downgrade(self);
+        let current = core.clone();
+        let done = ExecuteScriptCompletedHandler::create(Box::new(move |result, value| {
+            let Some(state) = weak.upgrade() else {
+                return Ok(());
+            };
+            if !state.active.get()
+                || state.generation.get() != generation
+                || source(&current).as_ref() != Some(&page)
+                || result.is_err()
+                || value.len() > 256 * 1024
+            {
+                return Ok(());
+            }
+            let Ok(tokens) = serde_json::from_str::<Tokens>(&value) else {
+                return Ok(());
+            };
+            if tokens.classes.len() > 2048
+                || tokens.ids.len() > 1024
+                || tokens
+                    .classes
+                    .iter()
+                    .chain(&tokens.ids)
+                    .any(|t| t.len() > 512)
+            {
+                return Ok(());
+            }
+            let Some(lists) = &state.lists else {
+                return Ok(());
+            };
+            let css = lists.generic_css(&page, &tokens.classes, &tokens.ids);
+            let done = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
+            if unsafe {
+                current.ExecuteScript(
+                    &HSTRING::from(generic_style(&page, &css, generation, false)),
+                    &done,
+                )
+            }
+            .is_err()
+            {
+                state.totals.borrow_mut().errors += 1;
+            }
+            Ok(())
+        }));
+        if unsafe { core.ExecuteScript(&HSTRING::from(script), &done) }.is_err() {
+            self.totals.borrow_mut().errors += 1;
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Tokens {
+    classes: Vec<String>,
+    ids: Vec<String>,
+}
+
+fn generic_style(page: &Url, css: &str, generation: u64, reset: bool) -> String {
+    // A separate sheet preserves the normal player observer's click lifecycle.
+    // Clear it on disable/exclusion/navigation with the same owned key.
+    format!(
+        r#"((url,css,generation,reset)=>{{if(window.top!==window||location.href!==url)return false;const stamp=Symbol.for('lightning.adblock.generic.generation'),key=Symbol.for('lightning.adblock.generic');if(reset)document[stamp]=generation;else if(document[stamp]!==generation)return false;const old=document[key];if(old)old.abort();if(!css)return true;const sheet=new CSSStyleSheet();sheet.replaceSync(css);document.adoptedStyleSheets.push(sheet);const controller=new AbortController();document[key]=controller;controller.signal.addEventListener('abort',()=>{{document.adoptedStyleSheets=document.adoptedStyleSheets.filter(s=>s!==sheet);delete document[key]}},{{once:true}});window.addEventListener('pagehide',()=>{{if(document[stamp]===generation)delete document[stamp];controller.abort()}},{{signal:controller.signal}});return true}})({},{},{},{})"#,
+        json!(page.as_str()),
+        json!(css),
+        json!(generation.to_string()),
+        json!(reset)
+    )
 }
 
 pub struct Subscription {
     core: ICoreWebView2_22,
     state: Rc<State>,
-    filters: Vec<HSTRING>,
+    filters: Vec<(HSTRING, COREWEBVIEW2_WEB_RESOURCE_CONTEXT)>,
     request: Option<i64>,
     loading: Option<i64>,
+    source_changed: Option<i64>,
     dom: Option<i64>,
     completed: Option<i64>,
 }
@@ -387,6 +554,7 @@ impl Subscription {
             filters: Vec::new(),
             request: None,
             loading: None,
+            source_changed: None,
             dom: None,
             completed: None,
         };
@@ -409,7 +577,22 @@ impl Subscription {
                 let mut error_page = windows_core::BOOL::default();
                 unsafe { args.IsErrorPage(&mut error_page)? };
                 if !error_page.as_bool() {
-                    early_state.style(&core);
+                    early_state.style(&core, false);
+                }
+            }
+            Ok(())
+        }));
+        let history_state = state.clone();
+        let changed = SourceChangedEventHandler::create(Box::new(move |core, args| {
+            if let (Some(core), Some(args)) = (core, args)
+                && history_state.active.get()
+            {
+                let mut new_document = windows_core::BOOL::default();
+                unsafe {
+                    args.IsNewDocument(&mut new_document)?;
+                }
+                if !new_document.as_bool() {
+                    history_state.style(&core, true);
                 }
             }
             Ok(())
@@ -426,7 +609,7 @@ impl Subscription {
                     unsafe { args.NavigationId(&mut id)? };
                     seen.set(Some(id));
                 }
-                dom_state.style(&core);
+                dom_state.style(&core, true);
             }
             Ok(())
         }));
@@ -444,7 +627,7 @@ impl Subscription {
                     args.IsSuccess(&mut success)?;
                 }
                 if success.as_bool() && last_dom.get() != Some(id) {
-                    finish_state.style(&core);
+                    finish_state.style(&core, true);
                 }
             }
             Ok(())
@@ -457,6 +640,8 @@ impl Subscription {
             sub.request = Some(token);
             sub.core.add_ContentLoading(&loading, &mut token)?;
             sub.loading = Some(token);
+            sub.core.add_SourceChanged(&changed, &mut token)?;
+            sub.source_changed = Some(token);
             sub.core.add_DOMContentLoaded(&dom, &mut token)?;
             sub.dom = Some(token);
             sub.core.add_NavigationCompleted(&completed, &mut token)?;
@@ -465,10 +650,23 @@ impl Subscription {
                 let p = HSTRING::from(pattern);
                 sub.core
                     .AddWebResourceRequestedFilterWithRequestSourceKinds(&p, ALL, DOCUMENT)?;
-                sub.filters.push(p);
+                sub.filters.push((p, ALL));
+            }
+            if state.lists.is_some() {
+                // Let WebView2 reject unrelated contexts before dispatching Rust callbacks.
+                for kind in engine::CONTEXTS {
+                    for pattern in ["http://*", "https://*"] {
+                        let p = HSTRING::from(pattern);
+                        sub.core
+                            .AddWebResourceRequestedFilterWithRequestSourceKinds(
+                                &p, *kind, DOCUMENT,
+                            )?;
+                        sub.filters.push((p, *kind));
+                    }
+                }
             }
         }
-        state.style(&sub.core);
+        state.style(&sub.core, true);
         Ok(sub)
     }
 }
@@ -482,19 +680,22 @@ impl Drop for Subscription {
             if let Some(token) = self.loading.take() {
                 let _ = self.core.remove_ContentLoading(token);
             }
+            if let Some(token) = self.source_changed.take() {
+                let _ = self.core.remove_SourceChanged(token);
+            }
             if let Some(token) = self.dom.take() {
                 let _ = self.core.remove_DOMContentLoaded(token);
             }
             if let Some(token) = self.completed.take() {
                 let _ = self.core.remove_NavigationCompleted(token);
             }
-            for p in self.filters.drain(..) {
+            for (p, kind) in self.filters.drain(..) {
                 let _ = self
                     .core
-                    .RemoveWebResourceRequestedFilterWithRequestSourceKinds(&p, ALL, DOCUMENT);
+                    .RemoveWebResourceRequestedFilterWithRequestSourceKinds(&p, kind, DOCUMENT);
             }
         }
-        self.state.style(&self.core);
+        self.state.style(&self.core, false);
     }
 }
 

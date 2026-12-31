@@ -1,13 +1,26 @@
 fn main() {
     if std::env::var_os("CARGO_FEATURE_ADBLOCK").is_some() {
         use sha2::{Digest, Sha256};
-        let rules = "plugins/lightning-adblock.json";
-        println!("cargo:rerun-if-changed={rules}");
-        let data = std::fs::read(rules).expect("Missing official AdBlock rules");
-        println!(
-            "cargo:rustc-env=LIGHTNING_ADBLOCK_SHA256={:x}",
-            Sha256::digest(data)
-        );
+        for (path, marker) in [
+            ("plugins/lightning-adblock.json", "LIGHTNING_ADBLOCK_SHA256"),
+            (
+                "resources/adblock/easylist-lightning.txt",
+                "LIGHTNING_ADBLOCK_EASYLIST_SHA256",
+            ),
+            (
+                "resources/adblock/easyprivacy-lightning.txt",
+                "LIGHTNING_ADBLOCK_EASYPRIVACY_SHA256",
+            ),
+            (
+                "resources/adblock/sources.json",
+                "LIGHTNING_ADBLOCK_SOURCES_SHA256",
+            ),
+        ] {
+            println!("cargo:rerun-if-changed={path}");
+            let data = std::fs::read(path)
+                .unwrap_or_else(|_| panic!("Missing official AdBlock data: {path}"));
+            println!("cargo:rustc-env={marker}={:x}", Sha256::digest(data));
+        }
     }
     println!("cargo:rerun-if-changed=ui/lightning.ico");
     let mut res = winresource::WindowsResource::new();

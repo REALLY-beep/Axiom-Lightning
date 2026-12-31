@@ -462,6 +462,9 @@ button.primary:not(:disabled):hover { background: var(--primary-hover) }
 #adblockPanel label { display:flex; align-items:center; gap:12px; width:fit-content; cursor:pointer; font-weight:600 }
 #adblockToggle { width:17px; height:17px; margin:0; accent-color:var(--accent) }
 #adblockPanel p { color:var(--muted); line-height:1.5; margin:5px 0 9px }
+#adblockPanel #adblockBackend { color:var(--text); font-weight:500 }
+#adblockPanel #adblockBackend[data-degraded=true] { color:var(--accent) }
+#adblockLists { margin:0 0 12px; padding-inline-start:20px; color:var(--muted); font-size:13px; line-height:1.6; overflow-wrap:anywhere }
 #adblockPanel summary { cursor:pointer; padding:7px 0 }
 #adblockPanel details { margin:0 0 12px }
 #adblockPanel summary::marker { color:var(--accent) }

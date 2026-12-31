@@ -13,8 +13,11 @@ $lightning=Split-Path -Parent $PSScriptRoot
 . "$lightning/installer/package-format.ps1"
 . "$PSScriptRoot/upgrade-msi.ps1"
 $version=@(Get-Content -LiteralPath "$lightning/Cargo.toml" -TotalCount 8|Select-String -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)"$')[0].Matches[0].Groups[1].Value
-if ($version -ne '0.3.0-beta.2') { throw 'This acceptance is pinned to beta.1 -> beta.2' }
-$previousVersion='0.3.0-beta.1'
+$previousVersion = switch ($version) {
+    '0.3.0-beta.2' { '0.3.0-beta.1' }
+    '0.3.0-beta.4' { '0.3.0-beta.3' }
+    default { throw 'This disposable acceptance only supports beta.1 -> beta.2 or beta.3 -> beta.4' }
+}
 $dest=(Get-Item -LiteralPath $Destination).FullName
 $null=Confirm-LightningReleaseDescriptor "$dest/Axiom-Lightning-Update-$version-x64.manifest.json" $version
 $fixtureRoot=(New-Item -ItemType Directory -Path "$lightning/target/qa-msi-v2-$([guid]::NewGuid().ToString('N'))").FullName
@@ -252,8 +255,13 @@ try {
         }
     }
     if((Get-FileHash -LiteralPath $sentinel).Hash -ne $sentinelHash -or (Get-FileHash -LiteralPath $custom).Hash -ne $customHash){throw 'User fixture data changed'}
-    Pass "Native MsiInstallProductW same numeric beta.1 -> beta.2 at same path; $($newDescriptor.Portable.Manifest.files.Count) hashes and synthetic user data verified"
-    $managed=Join-Path $testRoot 'README.md'
+    Pass "Native MsiInstallProductW same numeric $previousVersion -> $version at same path; $($newDescriptor.Portable.Manifest.files.Count) hashes and synthetic user data verified"
+    $managedRelative=if($version -eq '0.3.0-beta.4'){'resources/adblock/easylist-lightning.txt'}else{'README.md'}
+    if ($managedRelative -cnotin @($newDescriptor.Portable.Manifest.files|ForEach-Object path)) {
+        throw 'Expected managed repair resource missing'
+    }
+    $managed=Join-Path $testRoot $managedRelative
+    $null=Assert-FixturePath $managed
     [IO.File]::WriteAllText($managed,'synthetic corruption before explicit repair')
     $null=Invoke-Native $harness @('install',$targetExe,$new.FullName,$version,'upgrade') -ExpectFailure
     $repair=Invoke-Native $harness @('install',$targetExe,$new.FullName,$version,'repair')
@@ -261,7 +269,7 @@ try {
     $result.native_calls++
     Confirm-InstalledFiles $testRoot $newDescriptor
     if((Get-FileHash -LiteralPath $sentinel).Hash -ne $sentinelHash -or (Get-FileHash -LiteralPath $custom).Hash -ne $customHash){throw 'Repair changed synthetic user data'}
-    Pass 'Same-version installation requires explicit repair; native repair restores managed corruption without modifying synthetic user data'
+    Pass "Same-version installation requires explicit repair; native repair restores $managedRelative without modifying synthetic user data"
     $null=Invoke-Native $harness @('install',$targetExe,$old.FullName,$previousVersion,'upgrade') -ExpectFailure
     $null=Assert-FixtureRegistration $setup.New
     Confirm-InstalledFiles $testRoot $newDescriptor

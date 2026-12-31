@@ -8,6 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 . "$PSScriptRoot/installer/package-format.ps1"
+. "$PSScriptRoot/installer/adblock-resources.ps1"
 $exe = Get-Item -LiteralPath $Binary
 # Cargo may hardlink target/release to a build artifact. Snapshot its bytes; never ship a link.
 if (($exe.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($exe.LinkType -and $exe.LinkType -ne 'HardLink')) { throw 'Invalid build executable' }
@@ -33,10 +34,25 @@ foreach ($old in @('axiom-agent.axiom-browser.workers.dev','179-254-172-240.ssli
 foreach ($required in @('lightning.localhost','LIGHTNING_PROFILE','tabs.count_changed','ui.toolbar')) {
     if (!$payload.Contains($required)) { throw "Missing release marker: $required" }
 }
-$tree = cargo tree --features adblock --locked --offline --target x86_64-pc-windows-msvc --edges normal,build --prefix none --format '{p}|{l}'
-if ($LASTEXITCODE) { throw 'Cannot inspect Windows dependency tree' }
-$crates = @($tree | Where-Object { $_ -notmatch '^axiom-lightning ' } | ForEach-Object { $_ -replace ' \(\*\)$','' } | Sort-Object -Unique)
-if ($crates -match '^(adblock|argon2|aes|rusqlite|zip|ring) v') { throw 'Optional dependencies found in Core' }
+function Get-LightningWindowsCrates([string[]]$Features) {
+    $tree = cargo tree @Features --locked --offline --target x86_64-pc-windows-msvc --edges normal,build --prefix none --format '{p}|{l}'
+    if ($LASTEXITCODE) { throw 'Cannot inspect Windows dependency tree' }
+    $tree | Where-Object { $_ -notmatch '^axiom-lightning ' } | ForEach-Object { $_ -replace ' \(\*\)$','' } | Sort-Object -Unique
+}
+# Core must remain independent of the optional engine; distribution licenses
+# and notices must cover the actual full-feature build, not the Core tree.
+$coreCrates = @(Get-LightningWindowsCrates @('--no-default-features'))
+if ($coreCrates -match '^(adblock|argon2|aes|rusqlite|zip|ring) v') { throw 'Optional dependencies found in Core' }
+$crates = @(Get-LightningWindowsCrates @('--features','adblock'))
+$engine = @($crates | Where-Object { $_ -match '^adblock v' })
+$hasData = Test-Path -LiteralPath "$PSScriptRoot/resources/adblock"
+$dataResources = @()
+if ($engine.Count -or $hasData) {
+    if ($engine.Count -ne 1 -or $engine[0] -cne 'adblock v0.14.0|MPL-2.0') {
+        throw 'Review the optional AdBlock engine version and license before packaging'
+    }
+    $dataResources = @(Get-LightningAdBlockResources $PSScriptRoot $payload)
+}
 $stage = Join-Path $PSScriptRoot "target/package-$([Guid]::NewGuid().ToString('N'))"
 $bundle = New-Item -ItemType Directory -Path "$stage/Axiom-Lightning"
 $null = New-Item -ItemType Directory -Path "$bundle/licenses"
@@ -56,20 +72,76 @@ foreach ($path in $script:LightningRequiredFiles | Where-Object { $_.StartsWith(
     $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent "$bundle/$path")
     Copy-Item -LiteralPath $path -Destination "$bundle/$path"
 }
+if ($dataResources.Count) {
+    Copy-LightningAdBlockResources $dataResources $bundle.FullName
+    # Keep the CC BY-SA data attribution and full license in the independently
+    # downloadable Notices ZIP as well as in the resource directory.
+    Copy-Item -LiteralPath "$bundle/resources/adblock/NOTICE.md" -Destination "$bundle/licenses/EasyList-EasyPrivacy-NOTICE.md"
+    Copy-Item -LiteralPath "$bundle/resources/adblock/CC-BY-SA-3.0.html" -Destination "$bundle/licenses/EasyList-EasyPrivacy-CC-BY-SA-3.0.html"
+    Copy-Item -LiteralPath "$bundle/resources/adblock/sources.json" -Destination "$bundle/licenses/EasyList-EasyPrivacy-sources.json"
+}
 $crates | Set-Content -LiteralPath "$bundle/licenses/DEPENDENCIES.txt" -Encoding utf8NoBOM
+$coreCrates | Set-Content -LiteralPath "$bundle/licenses/CORE-DEPENDENCIES.txt" -Encoding utf8NoBOM
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+# Exact fallback notices for registry archives that omit their legal text.
+# Do not silently apply an old fallback to a newer crate or different license.
+$fallback = @{
+    'flatbuffers-25.12.19' = @('Apache-2.0','cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30')
+    'seahash-4.1.0' = @('MIT','23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3')
+    'selectors-0.32.0' = @('MPL-2.0','3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04')
+}
+$usedFallback = $false
+$lock = Get-Content -LiteralPath 'Cargo.lock' -Raw
+$mpl = [Collections.Generic.List[string]]::new()
 foreach ($crate in $crates) {
-    if ($crate -notmatch '^([a-zA-Z_0-9-]+) v([a-zA-Z0-9_.+-]+)') {throw "Unparsed package $crate"}
+    if ($crate -notmatch '^([a-zA-Z_0-9-]+) v([a-zA-Z0-9_.+-]+)(?: \(proc-macro\))?\|(.+)$') {throw "Unparsed package $crate"}
     $name = $Matches[1]
-    $dir = $name + '-' + $Matches[2]
+    $crateVersion = $Matches[2]
+    $spdx = $Matches[3]
+    $dir = "$name-$crateVersion"
+    if ($spdx -match '\bMPL-2\.0\b') {
+        # Link the corresponding unmodified MPL source crate, not merely a
+        # project home page or a possibly different latest version.
+        $pattern = '(?m)^name = "'+[regex]::Escape($name)+'"\r?\nversion = "'+[regex]::Escape($crateVersion)+'"\r?\nsource = "registry\+https://github\.com/rust-lang/crates\.io-index"\r?\nchecksum = "([0-9a-f]{64})"'
+        $locked = [regex]::Matches($lock,$pattern)
+        if ($locked.Count -ne 1) { throw "No exact registry checksum for MPL source: $dir" }
+        $mpl.Add("$name $crateVersion ($spdx)")
+        $mpl.Add("https://crates.io/api/v1/crates/$name/$crateVersion/download")
+        $mpl.Add("Registry source SHA-256: $($locked[0].Groups[1].Value)")
+        $mpl.Add('')
+    }
     $license = @(Get-ChildItem -Path "$cargoHome/registry/src/*/$dir/*" -File | Where-Object Name -Match '^(COPYING|LICENSE|LICENCE|NOTICE|UNLICENSE)')
     if (!$license -and $name -match '^webview2-com') {
         (Get-Content -Raw -LiteralPath 'LICENSE').Replace('2026 Axiom contributors','2021 Bill Avery') | Set-Content -LiteralPath "$bundle/licenses/$dir-MIT" -Encoding utf8NoBOM
+    } elseif (!$license -and $fallback.ContainsKey($dir) -and $fallback[$dir][0] -ceq $spdx) {
+        $notice = Get-Item -LiteralPath "$PSScriptRoot/installer/notices/$dir-LICENSE" -Force
+        Confirm-LightningNoLink $notice
+        if ((Get-FileHash -LiteralPath $notice.FullName).Hash.ToLowerInvariant() -cne $fallback[$dir][1]) {
+            throw "Pinned fallback license changed: $dir"
+        }
+        Copy-Item -LiteralPath $notice.FullName -Destination "$bundle/licenses/$dir-LICENSE"
+        $usedFallback = $true
     } elseif (!$license) { throw "Missing notices for $dir" }
     foreach ($notice in $license) {
         Confirm-LightningNoLink $notice
-        Copy-Item -LiteralPath $notice.FullName -Destination ("$bundle/licenses/$dir-" + $notice.Name)
+        $destinationNotice = "$bundle/licenses/$dir-" + $notice.Name
+        if (Test-Path -LiteralPath $destinationNotice) {
+            if ((Get-FileHash -LiteralPath $destinationNotice).Hash -cne (Get-FileHash -LiteralPath $notice.FullName).Hash) {
+                throw "Conflicting notice copies for $dir"
+            }
+        } else { Copy-Item -LiteralPath $notice.FullName -Destination $destinationNotice }
     }
+}
+if ($usedFallback) {
+    $fallbackSources = Get-Item -LiteralPath "$PSScriptRoot/installer/notices/SOURCES.md" -Force
+    Confirm-LightningNoLink $fallbackSources
+    Copy-Item -LiteralPath $fallbackSources.FullName -Destination "$bundle/licenses/CRATE-NOTICE-SOURCES.md"
+}
+if ($mpl.Count) {
+    @('Corresponding MPL-2.0 source code for unmodified registry dependencies.',
+      'These exact-version source archives are publicly available under their own licenses.',
+      'Cargo.lock checksum identifies each source archive; all other code keeps its declared license.',
+      '') + $mpl.ToArray() | Set-Content -LiteralPath "$bundle/licenses/MPL-SOURCES.txt" -Encoding utf8NoBOM
 }
 $null = New-LightningInstallManifest $bundle.FullName $version
 $destinationDirectory = New-Item -ItemType Directory -Path $Destination -Force
@@ -96,6 +168,11 @@ Copy-Item -LiteralPath "$stage/app.zip" -Destination $archive
 $src = New-Item -ItemType Directory -Path "$stage/lightning"
 $null = New-Item -ItemType Directory -Path "$src/plugins"
 Copy-Item -LiteralPath $rules -Destination "$src/plugins"
+if ($dataResources.Count) { Copy-LightningAdBlockResources $dataResources $src.FullName }
+if (Test-Path -LiteralPath '.gitattributes') {
+    Confirm-LightningNoLink (Get-Item -LiteralPath '.gitattributes' -Force)
+    Copy-Item -LiteralPath '.gitattributes' -Destination $src
+}
 foreach ($item in '.cargo','Cargo.toml','Cargo.lock','build.rs','src','sdk','ui','tests','installer','LICENSE','README.md','AGENT.md','THIRD_PARTY.md','SECURITY.md','CONTRACT.md','UPDATES.md','ROADMAP.md','BUGS.md','sign-release.ps1','package.ps1','install-local.ps1','TOOLS.md','ADBLOCK.md','DEPENDENCIES.md','QA.md','.gitignore') {
     $entry = Get-Item -LiteralPath $item -Force
     if ($entry.PSIsContainer) { Confirm-LightningTree $entry.FullName } else { Confirm-LightningNoLink $entry }
@@ -103,7 +180,7 @@ foreach ($item in '.cargo','Cargo.toml','Cargo.lock','build.rs','src','sdk','ui'
 }
 foreach ($folder in 'qa','bench') {
     $null = New-Item -ItemType Directory -Path "$src/$folder"
-    Get-ChildItem -LiteralPath $folder -File | Where-Object Extension -In '.cs','.ps1','.py','.md','.js' |
+    Get-ChildItem -LiteralPath $folder -File | Where-Object Extension -In '.cs','.ps1','.py','.md','.js','.cjs' |
         ForEach-Object { Confirm-LightningNoLink $_; $_ } |
         Copy-Item -Destination "$src/$folder"
 }

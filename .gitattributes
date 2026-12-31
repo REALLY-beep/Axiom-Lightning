@@ -1,0 +1,4 @@
+# AdBlock data and compiler bytes are pinned by SHA-256; never normalize EOLs.
+resources/adblock/* -text
+qa/build-safe-adblock-lists.cjs -text
+installer/notices/* -text

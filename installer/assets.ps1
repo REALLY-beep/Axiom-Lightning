@@ -66,6 +66,28 @@ Confirm-LightningSameBytes $meta.Bytes $release.Portable.Bytes 'Portable ZIP and
 if ((Get-FileHash -LiteralPath "$payload/axiom-lightning.exe").Hash -ne (Get-FileHash -LiteralPath $exe.FullName).Hash) {
     throw 'Portable ZIP differs from standalone executable'
 }
+# New full-engine packages must carry the exact data and reproducible compiler
+# in the source archive as well as the signed payload. No separate unsigned
+# filter downloads are published. The data legal files are also in Notices.
+$binaryText=[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe.FullName))
+if ($binaryText.Contains('easylist-lightning.txt') -or (Test-Path -LiteralPath "$payload/resources/adblock")) {
+    . "$PSScriptRoot/adblock-resources.ps1"
+    [IO.Compression.ZipFile]::ExtractToDirectory("$dest/Axiom-Lightning-Core-$version-source.zip","$stage/source")
+    $listResources=@(Get-LightningAdBlockResources "$stage/source/lightning" $binaryText)
+    foreach ($record in $listResources) {
+        $file=Get-Item -LiteralPath (Join-Path $payload $record.RelativePath) -Force
+        Confirm-LightningNoLink $file
+        if ($file.Length -ne $record.Size -or (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant() -cne $record.Sha256) {
+            throw "AdBlock source and packaged data differ: $($record.RelativePath)"
+        }
+    }
+    foreach ($name in 'NOTICE.md','CC-BY-SA-3.0.html','sources.json') {
+        if ((Get-FileHash -LiteralPath "$payload/resources/adblock/$name").Hash -cne
+            (Get-FileHash -LiteralPath "$payload/licenses/EasyList-EasyPrivacy-$name").Hash) {
+            throw "AdBlock data notice differs: $name"
+        }
+    }
+}
 foreach ($file in 'sdk/PLUGIN_AGENT_GUIDE.md','sdk/plugin-template.json','sdk/rhythm.json','sdk/manifest.schema.json',
     'sdk/examples/hide-youtube-shorts.json','sdk/examples/watch-takeover.json','LICENSE','THIRD_PARTY.md','plugins/lightning-adblock.json') {
     $output=Join-Path $dest (Split-Path -Leaf $file)

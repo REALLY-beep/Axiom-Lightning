@@ -59,7 +59,7 @@ fn safe_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn read_managed(root: &Path, relative: &str, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_managed(root: &Path, relative: &str, limit: usize) -> Result<Vec<u8>> {
     safe_directory(root)?;
     if relative != super::MANIFEST_FILE {
         super::bundle::validate_path(relative)?;

@@ -8,7 +8,7 @@
     Это инструмент разработчика: он не использует MSI, не проверяет подпись релиза
     и не публикует ничего в GitHub. Перед установкой закройте все окна и фоновые
     процессы Axiom Lightning. Скрипт копирует новый EXE, встроенные правила
-    AdBlock, SDK и документацию. Резервная копия заменённых файлов сохраняется
+    AdBlock, отдельные данные списков, SDK и документацию. Резервная копия заменённых файлов сохраняется
     в %LOCALAPPDATA%\AxiomLightning\LocalBackups.
 
     После установки в браузере остаются профили, история, настройки, вкладки и
@@ -67,6 +67,16 @@ if ($running.Count -gt 0) {
 $companions = [Collections.Generic.List[string]]::new()
 $rules = Join-Path $repo 'plugins\lightning-adblock.json'
 if (Test-Path -LiteralPath $rules -PathType Leaf) { $companions.Add($rules) }
+# The complete optional data engine needs separate hash-pinned list files.
+# Do not let a standalone developer EXE silently replace the full package
+# without its companions. A Core-only build has no such data marker.
+$binaryText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($sourceExe))
+if ($binaryText.Contains('easylist-lightning.txt') -or
+    ((Test-Path -LiteralPath (Join-Path $repo 'resources/adblock')) -and $binaryText.Contains('plugins/lightning-adblock.json'))) {
+    . "$repo/installer/adblock-resources.ps1"
+    $listResources = @(Get-LightningAdBlockResources $repo $binaryText)
+    foreach ($resource in $listResources) { $companions.Add($resource.FullName) }
+}
 foreach ($name in @('LICENSE', 'README.md', 'AGENT.md', 'ADBLOCK.md', 'UPDATES.md', 'TOOLS.md',
     'CONTRACT.md', 'SECURITY.md', 'THIRD_PARTY.md', 'DEPENDENCIES.md', 'QA.md', 'ROADMAP.md', 'BUGS.md')) {
     $file = Join-Path $repo $name

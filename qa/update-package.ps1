@@ -44,6 +44,61 @@ try {
     Confirm-LightningSameBytes $repeat.Bytes $bundle.Bytes 'Reproducible install manifest'
     $result.files=$bundle.Manifest.files.Count
     Pass "Descriptor binds exact portable and MSI; ZIP and reproducible install manifest match ($($result.files) payload files)"
+    # Version-independent optional data acceptance; historical v2 tests still
+    # accept their precise inventory without introducing new mandatory paths.
+    $payloadRoot="$stage/zip/Axiom-Lightning"
+    $binaryText=[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$payloadRoot/axiom-lightning.exe"))
+    if ($binaryText.Contains('easylist-lightning.txt') -or (Test-Path -LiteralPath "$payloadRoot/resources/adblock")) {
+        . "$root/installer/adblock-resources.ps1"
+        [IO.Compression.ZipFile]::ExtractToDirectory("$dest/$sourceName","$stage/source")
+        $sourceRoot="$stage/source/lightning"
+        $records=@(Get-LightningAdBlockResources $sourceRoot $binaryText)
+        $dataEntries=@($bundle.Manifest.files | Where-Object { $_.path.StartsWith('resources/adblock/',[StringComparison]::Ordinal) })
+        if ($dataEntries.Count -ne $records.Count) { throw 'Unexpected data payload inventory' }
+        foreach ($record in $records) {
+            $entry=@($dataEntries|Where-Object path -ceq $record.RelativePath)
+            if ($entry.Count -ne 1 -or $entry[0].size -ne $record.Size -or $entry[0].sha256 -cne $record.Sha256) {
+                throw "Data differs across source, ZIP and update manifest: $($record.RelativePath)"
+            }
+        }
+        Pass 'Exact five data resources and compiler provenance match compiled hashes and full update, source/ZIP'
+        foreach ($name in 'NOTICE.md','CC-BY-SA-3.0.html','sources.json') {
+            if ((Get-FileHash -LiteralPath "$payloadRoot/resources/adblock/$name").Hash -cne
+                (Get-FileHash -LiteralPath "$payloadRoot/licenses/EasyList-EasyPrivacy-$name").Hash) {
+                throw "Data legal notice mismatch: $name"
+            }
+        }
+        $full=Get-Content -LiteralPath "$payloadRoot/licenses/DEPENDENCIES.txt"
+        $core=Get-Content -LiteralPath "$payloadRoot/licenses/CORE-DEPENDENCIES.txt"
+        $mpl=Get-Content -LiteralPath "$payloadRoot/licenses/MPL-SOURCES.txt" -Raw
+        if ('adblock v0.14.0|MPL-2.0' -cnotin $full -or ($core -match '^adblock v') -or
+            !$mpl.Contains('https://crates.io/api/v1/crates/adblock/0.14.0/download') -or
+            !(Test-Path -LiteralPath "$payloadRoot/licenses/adblock-0.14.0-LICENSE")) { throw 'Engine license or corresponding source record missing' }
+        Pass 'Full engine dependency/license/source inventory, separate minimal core graph and exact data legal notices'
+        $changedList=Join-Path $sourceRoot 'resources/adblock/easylist-lightning.txt'
+        $originalList=[IO.File]::ReadAllBytes($changedList)
+        $mutated=[byte[]]$originalList.Clone()
+        $mutated[0]=$mutated[0] -bxor 1
+        [IO.File]::WriteAllBytes($changedList,$mutated)
+        try {
+            Expect-Rejected 'Reject locally altered data list against provenance' { Get-LightningAdBlockResources $sourceRoot $binaryText }
+            # Even if provenance is rewritten to describe these bytes, the
+            # digest compiled into the accepted EXE must still reject them.
+            $sourceManifest=Join-Path $sourceRoot 'resources/adblock/sources.json'
+            $originalMeta=[IO.File]::ReadAllBytes($sourceManifest)
+            $rewritten=Get-Content -LiteralPath $sourceManifest -Raw|ConvertFrom-Json
+            $rewritten.sources[0].sha256=(Get-FileHash -LiteralPath $changedList).Hash.ToLowerInvariant()
+            [IO.File]::WriteAllText($sourceManifest,($rewritten|ConvertTo-Json -Depth 16),[Text.UTF8Encoding]::new($false))
+            try {
+                Expect-Rejected 'Reject rewritten provenance against EXE compiled data hashes' { Get-LightningAdBlockResources $sourceRoot $binaryText }
+            } finally { [IO.File]::WriteAllBytes($sourceManifest,$originalMeta) }
+        } finally { [IO.File]::WriteAllBytes($changedList,$originalList) }
+        $extra=Join-Path $sourceRoot 'resources/adblock/unexpected.txt'
+        [IO.File]::WriteAllText($extra,'not in payload inventory')
+        try {
+            Expect-Rejected 'Reject unrelated extra file in AdBlock resource directory' { Get-LightningAdBlockResources $sourceRoot $binaryText }
+        } finally { Remove-Item -LiteralPath $extra }
+    }
     if (!$SkipMsiAdmin) {
         & "$PSScriptRoot/installer.ps1" -Destination $dest
         Pass 'MSI administrative extraction matches ZIP, including release-manifest.json'
@@ -81,9 +136,11 @@ try {
     $damaged=[byte[]]$bytes.Clone()
     $damaged[$damaged.Length-1]=$damaged[$damaged.Length-1] -bxor 1
     Write-And-Reject 'Reject altered payload byte' 'bad-payload.lpkg' $damaged
-    $damaged=[byte[]]$bytes[0..($bytes.Length-2)]
+    $damaged=[byte[]]::new($bytes.Length-1)
+    [Array]::Copy($bytes,$damaged,$damaged.Length)
     Write-And-Reject 'Reject truncated package' 'truncated.lpkg' $damaged
-    $damaged=[byte[]]($bytes+[byte]0)
+    $damaged=[byte[]]::new($bytes.Length+1)
+    [Array]::Copy($bytes,$damaged,$bytes.Length)
     Write-And-Reject 'Reject trailing package byte' 'extra.lpkg' $damaged
     $hard=Join-Path $stage 'hardlink.txt'
     $sentinel=Join-Path $stage 'sentinel.txt'

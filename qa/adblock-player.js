@@ -99,6 +99,12 @@
     skip.classList.add('updated');
     await settle();
     assert(skips === 1 && !wrong, 'missed or repeated skip');
+    apply(site, css + '\n.lightning-fixture-added-rule{display:none!important}', watch);
+    await settle();
+    assert(skips === 1 && !wrong && document.adoptedStyleSheets.length === count + 1, 'cosmetic change restarted player or duplicated sheet');
+    apply(site, css, watch);
+    await settle();
+    assert(skips === 1 && !wrong, 'cosmetic rollback repeated skip');
 
     const occlusion = cover(skip);
     await settle();
