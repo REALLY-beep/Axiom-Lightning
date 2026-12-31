@@ -118,6 +118,17 @@ Copy-Item .\plugins\lightning-adblock.json .\target\release\plugins -Force
 
 Чтобы собрать Core без монитора, Skydive и AdBlock, используйте `cargo build --release --locked --no-default-features`. CLI и MCP останутся доступны. Функции можно подключать отдельно через `--features network-monitor`, `--features skydive` и `--features adblock`.
 
+### Локальная установка сборки
+
+Во время разработки собранную версию можно поставить поверх уже установленной без MSI, скачивания и потери профилей. Скрипт `install-local.ps1` (Windows PowerShell 5.1+) заменяет `axiom-lightning.exe`, встроенные правила AdBlock, файлы SDK и документацию. Профили, история, настройки и пользовательские плагины остаются на месте. Закройте все окна и фоновые процессы Axiom Lightning из папки установки; при ошибке заменённые файлы восстанавливаются из резервной копии в `%LOCALAPPDATA%\AxiomLightning\LocalBackups`.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-local.ps1 -DryRun
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-local.ps1
+```
+
+`-DryRun` только показывает, какие файлы будут заменены или добавлены. Путь установки по умолчанию — `%LOCALAPPDATA%\Programs\Axiom Lightning`; другой каталог и папку сборки можно указать через `-InstallDir` и `-Source`. Скрипт предназначен для разработчиков и не заменяет подписанные обновления. Версия до 1.0.0 считается Beta.
+
 Для сквозной проверки стандартной сборки запустите `pwsh -NoProfile -File .\tests\agent.ps1`. Тест использует два локальных HTTP-сервера и собственный временный профиль в target.
 
 Для локальной упаковки готовой сборки есть `package.ps1` (PowerShell 7.2+). Изменения системных параметров и публикация не выполняются. См. также CONTRACT.md, SECURITY.md и THIRD_PARTY.md.
