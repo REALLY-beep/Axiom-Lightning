@@ -1,0 +1,117 @@
+{
+  "schema": 1,
+  "proof": true,
+  "compiler_sha256": "2fbb64004a708adb5eff01b4b0195d9103228c4669327c017f8a772c1cd2fcf0",
+  "source_manifest_sha256": "e9dae4dad986735b22a81ed0021ef2df131506f7cc687df9d04a0c8d48dc1f8d",
+  "license": "CC-BY-SA-3.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+  "attribution": "The EasyList authors (https://easylist.to/)",
+  "source_docs": "https://developer.chrome.com/docs/extensions/reference/api/declarativeNetRequest",
+  "compatibility": "Chromium 145+ topDomains; non-incognito data-only static extension with inert local options page; browser-owned capability and quota verification required",
+  "safety_policy": "Only ordinary resource types and HTTP GET/HEAD; no media/frame/navigation/body/header/redirect/scriptlet rules. Allow-only guards preserve security/access/playback and document exceptions; unknown unsupported exceptions conservatively suppress overlapping blockers. Top-level domain guard must be validated by native QA before integration. Native legacy network rules are deliberately not transformed in this proof.",
+  "inputs": [
+    {
+      "title": "EasyList",
+      "file": "easylist-lightning.txt",
+      "source_file_sha256": "68877f59e6e6a623a20fdcb7872fcd3b5bd022720e0fdd870d056e329d785389",
+      "upstream_url": "https://easylist.to/easylist/easylist.txt",
+      "upstream_version": "202612312036",
+      "upstream_commit": "cb690a89ed8a411c7363c724649f755f5866fc15",
+      "upstream_sha256": "0e05f101d3034144303153366c11ae5fbaef3265e1a8ead205672486e7e006df",
+      "input_rules": 69854,
+      "counts": {
+        "cosmetic_omitted": 15109,
+        "block_type_scope_narrowed": 54009,
+        "accepted_block_atoms": 54061,
+        "block_outside_supported_types": 13,
+        "accepted_allow_atoms": 482,
+        "cosmetic_only_exception_omitted": 166,
+        "exception_outside_supported_types": 19,
+        "exception_type_scope_narrowed": 9,
+        "document_exception_top_host_guard": 4,
+        "emitted_block_atoms": 54061
+      },
+      "emitted_dnr_block_rules": 1541,
+      "host_groups": 423,
+      "grouped_host_atoms": 52943,
+      "duplicate_block_atoms": 0
+    },
+    {
+      "title": "EasyPrivacy",
+      "file": "easyprivacy-lightning.txt",
+      "source_file_sha256": "5e0cb101f1270258d0f726617d9ea95adf18b886ccd5eedc6d655524e5da6a6b",
+      "upstream_url": "https://easylist.to/easylist/easyprivacy.txt",
+      "upstream_version": "202612312049",
+      "upstream_commit": "a6dfcd65c24456bed56c500ddb8d30512f877b48",
+      "upstream_sha256": "3789671554160c4efa5008aa8107fec2a92ace369b40940cb1195819a9a09663",
+      "input_rules": 9454,
+      "counts": {
+        "block_type_scope_narrowed": 8467,
+        "accepted_block_atoms": 8586,
+        "block_outside_supported_types": 7,
+        "exception_outside_supported_types": 11,
+        "accepted_allow_atoms": 850,
+        "exception_type_scope_narrowed": 5,
+        "emitted_block_atoms": 8586
+      },
+      "emitted_dnr_block_rules": 4589,
+      "host_groups": 61,
+      "grouped_host_atoms": 4058,
+      "duplicate_block_atoms": 0
+    }
+  ],
+  "allow_rules": 1305,
+  "allow_host_groups": 142,
+  "allow_grouped_hosts": 167,
+  "allow_duplicate_atoms": 2,
+  "safety_rules": 30,
+  "document_exception_top_hosts": [
+    "jokerly.com",
+    "optout.networkadvertising.org",
+    "tab.gladly.io"
+  ],
+  "unsupported_exception_count": 0,
+  "unsupported_exception_request_hosts": [],
+  "all_blocks_suppressed": false,
+  "quota": {
+    "guaranteed_static_rules": 30000,
+    "max_declared_rulesets": 100,
+    "max_enabled_rulesets": 50,
+    "host_group_max_domains": 128,
+    "total_rules": 7465,
+    "default_enabled_rules": 7465,
+    "default_enabled_rulesets": 2,
+    "optional_disabled_rulesets": 0,
+    "activation_requires": "Runtime getAvailableStaticRuleCount + enabled rulesets check. Both allow and blocks must be enabled, allow never disabled while blocks active, otherwise native fallback. Refuse >30000 required static rules rather than partial coverage."
+  },
+  "extension_files": [
+    {
+      "file": "manifest.json",
+      "bytes": 594,
+      "sha256": "e44815507476901207976486653d642c19db0c7fa0e31cbeda2464fa0ab6f0d6"
+    },
+    {
+      "file": "rules/allow.json",
+      "bytes": 342120,
+      "sha256": "9e20e00d149c952e9b4f0d3a95edfa6242fcb24dcb364b15cc0bef433a96f26d",
+      "id": "allow",
+      "enabled": true,
+      "rules": 1335
+    },
+    {
+      "file": "rules/blocks.json",
+      "bytes": 2565800,
+      "sha256": "59dd598ecee43574d60bdc967964ef67d0e0c306d3d01781539357b84f728af2",
+      "id": "blocks",
+      "enabled": true,
+      "rules": 6130
+    },
+    {
+      "file": "control.html",
+      "bytes": 144,
+      "sha256": "72b9eb0810f9fa0c401161434a43efb55e0991f7e8cd78e5d862b64aba52ae24"
+    }
+  ],
+  "license_sha256": "f81173518830fa4b9efb09d3115ff39c9fbc9b432af01869c44637c83f874d90",
+  "notice_sha256": "4626663cdf85d940d859e35c6d13a47ca80418ecf04d804f700d5042d1dc6336"
+}

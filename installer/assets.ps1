@@ -70,7 +70,7 @@ if ((Get-FileHash -LiteralPath "$payload/axiom-lightning.exe").Hash -ne (Get-Fil
 # in the source archive as well as the signed payload. No separate unsigned
 # filter downloads are published. The data legal files are also in Notices.
 $binaryText=[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe.FullName))
-if ($binaryText.Contains('easylist-lightning.txt') -or (Test-Path -LiteralPath "$payload/resources/adblock")) {
+if ($version -eq '0.3.0-beta.5' -or $binaryText.Contains('easylist-lightning.txt') -or (Test-Path -LiteralPath "$payload/resources/adblock")) {
     . "$PSScriptRoot/adblock-resources.ps1"
     [IO.Compression.ZipFile]::ExtractToDirectory("$dest/Axiom-Lightning-Core-$version-source.zip","$stage/source")
     $listResources=@(Get-LightningAdBlockResources "$stage/source/lightning" $binaryText)
@@ -85,6 +85,25 @@ if ($binaryText.Contains('easylist-lightning.txt') -or (Test-Path -LiteralPath "
         if ((Get-FileHash -LiteralPath "$payload/resources/adblock/$name").Hash -cne
             (Get-FileHash -LiteralPath "$payload/licenses/EasyList-EasyPrivacy-$name").Hash) {
             throw "AdBlock data notice differs: $name"
+        }
+    }
+    . "$PSScriptRoot/adblock-dnr-resources.ps1"
+    if ($version -eq '0.3.0-beta.5' -or (Test-LightningDnrResourceRequirement "$stage/source/lightning" $binaryText)) {
+        $dnrResources=@(Get-LightningDnrResources "$stage/source/lightning" $binaryText)
+        $dnrFiles=@(Get-ChildItem -LiteralPath "$payload/resources/adblock-dnr" -File -Recurse -Force)
+        if ($dnrFiles.Count -ne $dnrResources.Count) { throw 'Unexpected packaged DNR resource inventory' }
+        foreach ($record in $dnrResources) {
+            $file=Get-Item -LiteralPath (Join-Path $payload $record.RelativePath) -Force
+            Confirm-LightningNoLink $file
+            if ($file.Length -ne $record.Size -or (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant() -cne $record.Sha256) {
+                throw "DNR source and packaged data differ: $($record.RelativePath)"
+            }
+        }
+        foreach ($name in 'NOTICE.md','CC-BY-SA-3.0.html','metadata.json') {
+            if ((Get-FileHash -LiteralPath "$payload/resources/adblock-dnr/$name").Hash -cne
+                (Get-FileHash -LiteralPath "$payload/licenses/DNR-EasyList-EasyPrivacy-$name").Hash) {
+                throw "DNR data notice differs: $name"
+            }
         }
     }
 }

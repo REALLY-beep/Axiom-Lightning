@@ -1,5 +1,7 @@
 //! Optional first-party adapter. Rule data is separate from the EXE. Only the
 //! shipped revision is trusted. No list updates or third-party script execution.
+#[path = "adblock_dnr.rs"]
+pub(crate) mod dnr;
 #[path = "adblock_engine.rs"]
 mod engine;
 use anyhow::{Context, Result, ensure};
@@ -231,10 +233,50 @@ struct Counts {
 }
 type Totals = Rc<RefCell<Counts>>;
 
+// Separate opt-in record keeps Beta.4 native AdBlock settings compatible on
+// rollback. The requested preference never means the extension is active.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DnrPreference {
+    enabled: bool,
+}
+
+#[derive(Default)]
+struct DnrStatus {
+    allowed: bool,
+    requested: bool,
+    supported: Option<bool>,
+    active: bool,
+    temporary: bool,
+    message: Option<String>,
+}
+impl DnrStatus {
+    fn read(root: &Path) -> Self {
+        let path = root.join("adblock-dnr.json");
+        let requested = fs::symlink_metadata(&path)
+            .ok()
+            .filter(|m| m.is_file() && m.len() <= 4096)
+            .and_then(|_| fs::read(&path).ok())
+            .and_then(|data| serde_json::from_slice::<DnrPreference>(&data).ok())
+            .is_some_and(|prefs| prefs.enabled);
+        Self {
+            allowed: true,
+            requested,
+            ..Default::default()
+        }
+    }
+    fn restart_required(&self, enabled: bool) -> bool {
+        self.allowed
+            && ((!self.requested && self.temporary)
+                || (self.requested && enabled && !self.active && self.supported != Some(false)))
+    }
+}
+
 pub struct Plugin {
     pub settings: Settings,
     rules: Option<Rc<Rules>>,
     lists: Option<Rc<ListEngine>>,
+    dnr: RefCell<DnrStatus>,
     totals: Totals,
     pub error: Option<String>,
 }
@@ -255,6 +297,7 @@ impl Plugin {
             settings: Settings::default(),
             rules: None,
             lists: None,
+            dnr: RefCell::new(DnrStatus::read(root)),
             totals: Totals::default(),
             error: None,
         };
@@ -303,11 +346,51 @@ impl Plugin {
         self.error = warning;
         Ok(())
     }
+    pub fn dnr_scope(&self, private: bool) {
+        if private {
+            *self.dnr.borrow_mut() = DnrStatus::default();
+        }
+    }
+    pub fn dnr_requested(&self) -> bool {
+        let d = self.dnr.borrow();
+        d.allowed && d.requested && self.settings.enabled
+    }
+    pub fn dnr_data_ready(&self) -> bool {
+        self.lists.is_some()
+    }
+    pub fn dnr_active(&self) -> bool {
+        self.dnr.borrow().active
+    }
+    pub fn dnr_runtime(
+        &self,
+        supported: bool,
+        active: bool,
+        temporary: bool,
+        message: Option<String>,
+    ) {
+        let mut d = self.dnr.borrow_mut();
+        d.supported = Some(supported);
+        d.active = active && d.allowed;
+        d.temporary = temporary;
+        d.message = message;
+    }
+    pub fn request_dnr(&self, root: &Path, enabled: bool) -> Result<()> {
+        let mut d = self.dnr.borrow_mut();
+        ensure!(
+            d.allowed,
+            "Экспериментальный DNR недоступен в приватном профиле"
+        );
+        crate::profile::write_json(&root.join("adblock-dnr.json"), &DnrPreference { enabled })?;
+        d.requested = enabled;
+        Ok(())
+    }
     pub fn status(&self) -> Value {
         let totals = self.totals.borrow();
+        let d = self.dnr.borrow();
         json!({"type":"adblock","settings":self.settings,"error":self.error,
             "version":self.rules.as_ref().map(|r|&r.version),
-            "backend":if self.lists.is_some() { "adblock-rust 0.14.0" } else if self.rules.is_some() { "legacy" } else { "off" },
+            "backend":if d.active { "dnr-experimental" } else if self.lists.is_some() { "adblock-rust 0.14.0" } else if self.rules.is_some() { "legacy" } else { "off" },
+            "dnr":{"allowed":d.allowed,"requested":d.requested,"supported":d.supported,"active":d.active,"restart_required":d.restart_required(self.settings.enabled),"message":d.message},
             "lists":self.lists.as_ref().map(|e|&e.versions),
             "blocked":totals.by_rule.values().sum::<u64>(),"excepted":totals.excepted,
             "byRule":totals.by_rule,"errors":totals.errors})
@@ -322,7 +405,7 @@ impl Plugin {
             totals: self.totals.clone(),
             active: Cell::new(true),
         });
-        match Subscription::new(view, state) {
+        match Subscription::new(view, state, !self.dnr_active()) {
             Ok(s) => Some(s),
             Err(_) => {
                 self.totals.borrow_mut().errors += 1;
@@ -546,7 +629,7 @@ const DOCUMENT: COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS =
     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT;
 const ALL: COREWEBVIEW2_WEB_RESOURCE_CONTEXT = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
 impl Subscription {
-    fn new(view: &WebView, state: Rc<State>) -> windows_core::Result<Self> {
+    fn new(view: &WebView, state: Rc<State>, network: bool) -> windows_core::Result<Self> {
         let core = view.webview().cast::<ICoreWebView2_22>()?;
         let mut sub = Self {
             core,
@@ -636,8 +719,10 @@ impl Subscription {
         // back only the filters successfully registered by this instance.
         unsafe {
             let mut token = 0;
-            sub.core.add_WebResourceRequested(&request, &mut token)?;
-            sub.request = Some(token);
+            if network {
+                sub.core.add_WebResourceRequested(&request, &mut token)?;
+                sub.request = Some(token);
+            }
             sub.core.add_ContentLoading(&loading, &mut token)?;
             sub.loading = Some(token);
             sub.core.add_SourceChanged(&changed, &mut token)?;
@@ -646,22 +731,24 @@ impl Subscription {
             sub.dom = Some(token);
             sub.core.add_NavigationCompleted(&completed, &mut token)?;
             sub.completed = Some(token);
-            for pattern in state.rules.patterns() {
-                let p = HSTRING::from(pattern);
-                sub.core
-                    .AddWebResourceRequestedFilterWithRequestSourceKinds(&p, ALL, DOCUMENT)?;
-                sub.filters.push((p, ALL));
-            }
-            if state.lists.is_some() {
-                // Let WebView2 reject unrelated contexts before dispatching Rust callbacks.
-                for kind in engine::CONTEXTS {
-                    for pattern in ["http://*", "https://*"] {
-                        let p = HSTRING::from(pattern);
-                        sub.core
-                            .AddWebResourceRequestedFilterWithRequestSourceKinds(
-                                &p, *kind, DOCUMENT,
-                            )?;
-                        sub.filters.push((p, *kind));
+            if network {
+                for pattern in state.rules.patterns() {
+                    let p = HSTRING::from(pattern);
+                    sub.core
+                        .AddWebResourceRequestedFilterWithRequestSourceKinds(&p, ALL, DOCUMENT)?;
+                    sub.filters.push((p, ALL));
+                }
+                if state.lists.is_some() {
+                    // Let WebView2 reject unrelated contexts before dispatching Rust callbacks.
+                    for kind in engine::CONTEXTS {
+                        for pattern in ["http://*", "https://*"] {
+                            let p = HSTRING::from(pattern);
+                            sub.core
+                                .AddWebResourceRequestedFilterWithRequestSourceKinds(
+                                    &p, *kind, DOCUMENT,
+                                )?;
+                            sub.filters.push((p, *kind));
+                        }
                     }
                 }
             }
@@ -703,6 +790,34 @@ impl Drop for Subscription {
 mod tests {
     use super::*;
     const DATA: &str = include_str!("../../plugins/lightning-adblock.json");
+    #[test]
+    fn dnr_opt_in_separate_default_off_and_private_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let plugin = Plugin::open(root);
+        let d = &plugin.status()["dnr"];
+        assert_eq!(d["requested"], false);
+        assert_eq!(d["supported"], Value::Null);
+        assert_eq!(d["active"], false);
+        assert_eq!(d["restart_required"], false);
+        plugin.request_dnr(root, true).unwrap();
+        assert!(!root.join("adblock.json").exists());
+        let mut reopened = Plugin::open(root);
+        reopened.settings.enabled = true;
+        assert!(reopened.dnr_requested());
+        assert_eq!(reopened.status()["dnr"]["restart_required"], true);
+        reopened.dnr_runtime(true, true, true, None);
+        assert_eq!(reopened.status()["backend"], "dnr-experimental");
+        assert_eq!(reopened.status()["dnr"]["restart_required"], false);
+        reopened.dnr_runtime(true, false, true, None);
+        reopened.request_dnr(root, false).unwrap();
+        assert_eq!(reopened.status()["dnr"]["restart_required"], true);
+        reopened.dnr_scope(true);
+        assert_eq!(reopened.status()["dnr"]["allowed"], false);
+        assert!(!reopened.dnr_requested());
+        assert!(reopened.request_dnr(root, true).is_err());
+    }
+
     #[test]
     fn matching_is_by_host_and_path_not_text() {
         let r = Rules::parse(DATA).unwrap();

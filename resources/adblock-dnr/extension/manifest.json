@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Axiom Lightning reviewed AdBlock",
+  "version": "0.5.0",
+  "minimum_chrome_version": "145",
+  "description": "Local data-only ordinary advertising and tracking filtering",
+  "incognito": "not_allowed",
+  "options_page": "control.html",
+  "permissions": [
+    "declarativeNetRequest"
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "allow",
+        "enabled": true,
+        "path": "rules/allow.json"
+      },
+      {
+        "id": "blocks",
+        "enabled": true,
+        "path": "rules/blocks.json"
+      }
+    ]
+  }
+}

@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 . "$PSScriptRoot/installer/package-format.ps1"
 . "$PSScriptRoot/installer/adblock-resources.ps1"
+. "$PSScriptRoot/installer/adblock-dnr-resources.ps1"
 $exe = Get-Item -LiteralPath $Binary
 # Cargo may hardlink target/release to a build artifact. Snapshot its bytes; never ship a link.
 if (($exe.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($exe.LinkType -and $exe.LinkType -ne 'HardLink')) { throw 'Invalid build executable' }
@@ -53,6 +54,11 @@ if ($engine.Count -or $hasData) {
     }
     $dataResources = @(Get-LightningAdBlockResources $PSScriptRoot $payload)
 }
+$dnrResources = @()
+if ($version -eq '0.3.0-beta.5' -or (Test-LightningDnrResourceRequirement $PSScriptRoot $payload)) {
+    if (!$dataResources.Count -or !$engine.Count) { throw 'DNR requires the optional full AdBlock engine' }
+    $dnrResources = @(Get-LightningDnrResources $PSScriptRoot $payload)
+}
 $stage = Join-Path $PSScriptRoot "target/package-$([Guid]::NewGuid().ToString('N'))"
 $bundle = New-Item -ItemType Directory -Path "$stage/Axiom-Lightning"
 $null = New-Item -ItemType Directory -Path "$bundle/licenses"
@@ -79,6 +85,14 @@ if ($dataResources.Count) {
     Copy-Item -LiteralPath "$bundle/resources/adblock/NOTICE.md" -Destination "$bundle/licenses/EasyList-EasyPrivacy-NOTICE.md"
     Copy-Item -LiteralPath "$bundle/resources/adblock/CC-BY-SA-3.0.html" -Destination "$bundle/licenses/EasyList-EasyPrivacy-CC-BY-SA-3.0.html"
     Copy-Item -LiteralPath "$bundle/resources/adblock/sources.json" -Destination "$bundle/licenses/EasyList-EasyPrivacy-sources.json"
+}
+if ($dnrResources.Count) {
+    # Optional data-only distribution, never installed/activated as a browser
+    # extension by packaging or MSI. The host controls opt-in at runtime.
+    Copy-LightningAdBlockResources $dnrResources $bundle.FullName
+    foreach ($name in 'NOTICE.md','CC-BY-SA-3.0.html','metadata.json') {
+        Copy-Item -LiteralPath "$bundle/resources/adblock-dnr/$name" -Destination "$bundle/licenses/DNR-EasyList-EasyPrivacy-$name"
+    }
 }
 $crates | Set-Content -LiteralPath "$bundle/licenses/DEPENDENCIES.txt" -Encoding utf8NoBOM
 $coreCrates | Set-Content -LiteralPath "$bundle/licenses/CORE-DEPENDENCIES.txt" -Encoding utf8NoBOM
@@ -169,6 +183,7 @@ $src = New-Item -ItemType Directory -Path "$stage/lightning"
 $null = New-Item -ItemType Directory -Path "$src/plugins"
 Copy-Item -LiteralPath $rules -Destination "$src/plugins"
 if ($dataResources.Count) { Copy-LightningAdBlockResources $dataResources $src.FullName }
+if ($dnrResources.Count) { Copy-LightningAdBlockResources $dnrResources $src.FullName }
 if (Test-Path -LiteralPath '.gitattributes') {
     Confirm-LightningNoLink (Get-Item -LiteralPath '.gitattributes' -Force)
     Copy-Item -LiteralPath '.gitattributes' -Destination $src

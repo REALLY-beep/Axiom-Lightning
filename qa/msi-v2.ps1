@@ -16,7 +16,8 @@ $version=@(Get-Content -LiteralPath "$lightning/Cargo.toml" -TotalCount 8|Select
 $previousVersion = switch ($version) {
     '0.3.0-beta.2' { '0.3.0-beta.1' }
     '0.3.0-beta.4' { '0.3.0-beta.3' }
-    default { throw 'This disposable acceptance only supports beta.1 -> beta.2 or beta.3 -> beta.4' }
+    '0.3.0-beta.5' { '0.3.0-beta.4' }
+    default { throw 'This disposable acceptance only supports reviewed release pairs' }
 }
 $dest=(Get-Item -LiteralPath $Destination).FullName
 $null=Confirm-LightningReleaseDescriptor "$dest/Axiom-Lightning-Update-$version-x64.manifest.json" $version
@@ -141,6 +142,51 @@ windows-core = "=0.62.2"
     return "$dir/build/debug/lightning-msi-native-qa.exe"
 }
 
+# A data-only upgrade/repair must not have MSI custom actions that execute the
+# installed browser, an extension, or a profile-writing program. The only
+# reviewed custom actions set installation directory properties (type 51).
+function Confirm-DataOnlyFixtureMsi([IO.FileInfo]$Msi) {
+    $null=Assert-FixturePath $Msi.FullName
+    $engine=New-Object -ComObject WindowsInstaller.Installer
+    $db=$engine.OpenDatabase($Msi.FullName,0)
+    $view=$null
+    try {
+        $view=$db.OpenView('SELECT * FROM CustomAction')
+        $null=$view.Execute()
+        $actions=@(while($row=$view.Fetch()){
+            "$($row.StringData(1))|$($row.IntegerData(2))|$($row.StringData(3))|$($row.StringData(4))"
+        })
+        $null=$view.Close()
+        $expected=@('UsePriorFolder|51|INSTALLDIR|[PRIORFOLDER]','RecordFolder|51|ARPINSTALLLOCATION|[INSTALLDIR]')
+        if ($actions.Count -ne $expected.Count -or (Compare-Object ($actions|Sort-Object) ($expected|Sort-Object))) {
+            throw 'MSI contains an unreviewed or executable custom action'
+        }
+        $null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+        $view=$db.OpenView('SELECT * FROM Registry')
+        $null=$view.Execute()
+        while($row=$view.Fetch()) {
+            if ($row.IntegerData(2) -ne 1 -or $row.StringData(3) -cne $setup.Registry) {
+                throw 'MSI writes outside the isolated installer registration key'
+            }
+        }
+        $null=$view.Close()
+    } finally {
+        foreach($obj in $view,$db,$engine){if($obj){$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($obj)}}
+    }
+}
+
+function Confirm-NoFixtureActivation([string]$TargetExe,[string]$FixtureProfile,[string]$Sentinel) {
+    $null=Assert-FixturePath $TargetExe
+    $null=Assert-FixturePath $FixtureProfile
+    $files=@(Get-ChildItem -LiteralPath $FixtureProfile -Force -Recurse)
+    if ($files.Count -ne 1 -or $files[0].FullName -cne $Sentinel) {
+        throw 'Synthetic profile gained data during MSI-only operation'
+    }
+    $running=@(Get-Process -Name 'axiom-lightning' -ErrorAction SilentlyContinue|Where-Object {
+        try { $_.Path -and ([IO.Path]::GetFullPath($_.Path) -ieq [IO.Path]::GetFullPath($TargetExe)) } catch { $false }
+    })
+    if ($running.Count) { throw 'The isolated browser unexpectedly launched during the MSI-only operation' }
+}
 function Confirm-InstalledFiles([string]$Directory,$Descriptor) {
     $rootPath=Assert-FixturePath $Directory
     Confirm-LightningNoLink (Get-Item -LiteralPath $rootPath)
@@ -229,6 +275,9 @@ try {
         }finally{$public.Dispose()}
     }finally{$key.Dispose()}
     Pass 'Both synthetic release sets verified with one ephemeral key; previous MSI retained locally'
+    Confirm-DataOnlyFixtureMsi $old
+    Confirm-DataOnlyFixtureMsi $new
+    Pass 'Both isolated MSIs contain only directory-property custom actions and synthetic installer registry keys'
     $harness=New-NativeMsiHarness 'native-current'
     $reg=Start-FixtureRegistration $old $setup.Old
     if($reg.Version -ne $previousVersion){throw 'Wrong old product version'}
@@ -256,7 +305,16 @@ try {
     }
     if((Get-FileHash -LiteralPath $sentinel).Hash -ne $sentinelHash -or (Get-FileHash -LiteralPath $custom).Hash -ne $customHash){throw 'User fixture data changed'}
     Pass "Native MsiInstallProductW same numeric $previousVersion -> $version at same path; $($newDescriptor.Portable.Manifest.files.Count) hashes and synthetic user data verified"
-    $managedRelative=if($version -eq '0.3.0-beta.4'){'resources/adblock/easylist-lightning.txt'}else{'README.md'}
+    Confirm-NoFixtureActivation $targetExe $profile $sentinel
+    $managedPaths=@($newDescriptor.Portable.Manifest.files|ForEach-Object path)
+    $managedRelative=if('resources/adblock-dnr/extension/rules/allow.json' -cin $managedPaths){
+        'resources/adblock-dnr/extension/rules/allow.json'
+    }elseif('resources/adblock/easylist-lightning.txt' -cin $managedPaths){
+        'resources/adblock/easylist-lightning.txt'
+    }else{'README.md'}
+    if ($version -eq '0.3.0-beta.5' -and $managedRelative -cne 'resources/adblock-dnr/extension/rules/allow.json') {
+        throw 'Beta5 candidate is missing the mandatory DNR repair target'
+    }
     if ($managedRelative -cnotin @($newDescriptor.Portable.Manifest.files|ForEach-Object path)) {
         throw 'Expected managed repair resource missing'
     }
@@ -270,6 +328,8 @@ try {
     Confirm-InstalledFiles $testRoot $newDescriptor
     if((Get-FileHash -LiteralPath $sentinel).Hash -ne $sentinelHash -or (Get-FileHash -LiteralPath $custom).Hash -ne $customHash){throw 'Repair changed synthetic user data'}
     Pass "Same-version installation requires explicit repair; native repair restores $managedRelative without modifying synthetic user data"
+    Confirm-NoFixtureActivation $targetExe $profile $sentinel
+    Pass 'MSI upgrade and repair did not launch the isolated browser or populate its synthetic profile'
     $null=Invoke-Native $harness @('install',$targetExe,$old.FullName,$previousVersion,'upgrade') -ExpectFailure
     $null=Assert-FixtureRegistration $setup.New
     Confirm-InstalledFiles $testRoot $newDescriptor

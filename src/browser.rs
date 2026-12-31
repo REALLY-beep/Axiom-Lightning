@@ -156,8 +156,20 @@ impl Win {
             return Ok(());
         }
         ensure!(security::valid_url(&tab.url), "Недопустимый адрес");
-        let page = view::page(&self.window, &mut engine.ctx, &engine.proxy, tab.id)
-            .context("Не удалось создать вкладку. Проверьте версию WebView2 Runtime.")?;
+        #[cfg(feature = "adblock")]
+        let dnr_attempted = engine.try_dnr(&self.window, &_plugins.adblock);
+        #[cfg(feature = "adblock")]
+        let page = if let Some(dnr) = &mut engine.dnr {
+            // A temporary experimental context remains separate for the current
+            // process even after switching filtering back to the native engine.
+            view::page(&self.window, &mut dnr.ctx, &engine.proxy, tab.id, true)
+        } else {
+            view::page(&self.window, &mut engine.ctx, &engine.proxy, tab.id, false)
+        };
+        #[cfg(not(feature = "adblock"))]
+        let page = view::page(&self.window, &mut engine.ctx, &engine.proxy, tab.id, false);
+        let page =
+            page.context("Не удалось создать вкладку. Проверьте версию WebView2 Runtime.")?;
         security::permission_filter(&page, engine.deny_permissions.clone())?;
         #[cfg(feature = "network-monitor")]
         let traffic = _plugins
@@ -188,6 +200,10 @@ impl Win {
         }
         tab.loading = true;
         tab.view = Some(page);
+        #[cfg(feature = "adblock")]
+        if dnr_attempted {
+            self.send(_plugins.adblock.status());
+        }
         Ok(())
     }
 
@@ -304,6 +320,79 @@ struct Engine {
     deny_permissions: std::rc::Rc<std::cell::Cell<bool>>,
     ctx: WebContext,
     proxy: Proxy,
+    #[cfg(feature = "adblock")]
+    dnr_startup: bool,
+    #[cfg(feature = "adblock")]
+    dnr: Option<crate::plugins::adblock::dnr::Session>,
+}
+#[cfg(feature = "adblock")]
+impl Engine {
+    fn try_dnr(&mut self, window: &Window, plugin: &crate::plugins::adblock::Plugin) -> bool {
+        if !self.dnr_startup {
+            return false;
+        }
+        self.dnr_startup = false;
+        if !plugin.dnr_requested() {
+            return false;
+        }
+        if !plugin.dnr_data_ready() {
+            plugin.dnr_runtime(
+                false,
+                false,
+                false,
+                Some(
+                    "Расширенные данные не проверены; DNR не запущен, работают базовые правила"
+                        .into(),
+                ),
+            );
+            return true;
+        }
+        match crate::plugins::adblock::dnr::Session::start(window, &plugin.settings.exceptions) {
+            Ok(session) => {
+                plugin.dnr_runtime(true, true, true, None);
+                self.dnr = Some(session);
+            }
+            Err(e) => plugin.dnr_runtime(
+                false,
+                false,
+                false,
+                Some(format!(
+                    "DNR не запущен. Используется нативный AdBlock. {e}"
+                )),
+            ),
+        }
+        true
+    }
+    fn stop_dnr(
+        &mut self,
+        plugin: &crate::plugins::adblock::Plugin,
+        fallback: Option<String>,
+    ) -> Result<()> {
+        let Some(session) = self.dnr.as_mut() else {
+            return Ok(());
+        };
+        if !session.active() {
+            return Ok(());
+        }
+        match session.deactivate() {
+            Ok(cleanup) => {
+                let supported = fallback.is_none();
+                plugin.dnr_runtime(supported, false, true, fallback.or(cleanup));
+                Ok(())
+            }
+            Err(e) => {
+                plugin.dnr_runtime(
+                    true,
+                    true,
+                    true,
+                    Some(format!(
+                        "Не удалось подтвердить отключение DNR. Перезапустите браузер. {e}"
+                    )),
+                );
+                Err(e)
+            }
+        }
+    }
 }
 
 pub struct Browser {
@@ -332,6 +421,11 @@ impl Browser {
         let library = crate::library::Library::open(profile)?;
         view::configure(profile.private, library.enabled("dns"));
         let deny_permissions = std::rc::Rc::new(std::cell::Cell::new(library.deny_permissions()));
+        let plugins = Registry::open(root);
+        #[cfg(feature = "adblock")]
+        plugins.adblock.dnr_scope(profile.private);
+        #[cfg(feature = "adblock")]
+        let dnr_startup = plugins.adblock.dnr_requested();
         let mut app = Self {
             library,
             root: root.to_owned(),
@@ -341,11 +435,15 @@ impl Browser {
                 deny_permissions,
                 ctx: WebContext::new(Some(root.join("webview"))),
                 proxy,
+                #[cfg(feature = "adblock")]
+                dnr_startup,
+                #[cfg(feature = "adblock")]
+                dnr: None,
             },
             layout: session.layout,
             theme: session.theme,
             search: session.search,
-            plugins: Registry::open(root),
+            plugins,
             #[cfg(not(feature = "network-monitor"))]
             saved_monitor: session.network_monitor,
         };
@@ -789,18 +887,97 @@ impl Browser {
                 return Ok(false);
             }
             #[cfg(feature = "adblock")]
+            Command::AdblockDnr { enabled } => {
+                let plugin = &self.plugins.adblock;
+                let was_active = plugin.dnr_active();
+                if !enabled
+                    && was_active
+                    && let Err(e) = self.engine.stop_dnr(plugin, None)
+                {
+                    let mut status = plugin.status();
+                    status["error"] = json!(e.to_string());
+                    win.send(status);
+                    return Ok(false);
+                }
+                let save_error = plugin.request_dnr(&self.root, enabled).err();
+                if was_active && !plugin.dnr_active() {
+                    for other in &mut self.wins {
+                        for tab in &mut other.tabs {
+                            tab.adblock = None;
+                            tab.adblock = tab.view.as_ref().and_then(|v| plugin.attach(v));
+                        }
+                    }
+                }
+                let mut status = plugin.status();
+                if let Some(e) = save_error {
+                    status["error"] = json!(e.to_string());
+                }
+                for other in &self.wins {
+                    other.send(status.clone());
+                }
+                return Ok(false);
+            }
+            #[cfg(feature = "adblock")]
             Command::AdblockToggle { .. } | Command::AdblockExceptions { .. } => {
                 let plugin = &mut self.plugins.adblock;
-                let mut settings = plugin.settings.clone();
+                let previous = plugin.settings.clone();
+                let mut settings = previous.clone();
                 match cmd {
                     Command::AdblockToggle { enabled } => settings.enabled = enabled,
                     Command::AdblockExceptions { exceptions } => settings.exceptions = exceptions,
                     _ => unreachable!(),
                 }
+                let settings = match settings.normalize() {
+                    Ok(settings) => settings,
+                    Err(e) => {
+                        let mut status = plugin.status();
+                        status["error"] = json!(e.to_string());
+                        win.send(status);
+                        return Ok(false);
+                    }
+                };
+                if plugin.dnr_active() {
+                    let fallback = if !settings.enabled {
+                        Some(None)
+                    } else if settings.exceptions != previous.exceptions {
+                        self.engine.dnr.as_ref().context("Нет активной сессии DNR")?.apply(&settings.exceptions,false).err()
+                                .map(|e|Some(format!("DNR не подтвердил исключения. Используется нативный AdBlock. {e}")))
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = fallback
+                        && let Err(e) = self.engine.stop_dnr(plugin, reason)
+                    {
+                        let mut status = plugin.status();
+                        status["error"] = json!(e.to_string());
+                        win.send(status);
+                        return Ok(false);
+                    }
+                }
                 if let Err(e) = plugin.configure(&self.root, settings, true) {
+                    // If the browser updated dynamic exceptions but could not
+                    // save settings, restore the prior policy or deactivate DNR.
+                    if plugin.dnr_active()
+                        && let Some(session) = &self.engine.dnr
+                        && let Err(rollback) = session.apply(&previous.exceptions, false)
+                    {
+                        let _ = self.engine.stop_dnr(
+                            plugin,
+                            Some(format!(
+                                "DNR не подтвердил восстановление исключений. {rollback}"
+                            )),
+                        );
+                    }
                     let mut status = plugin.status();
                     status["error"] = json!(e.to_string());
                     win.send(status);
+                    // Reattach if DNR was stopped while handling this change.
+                    for other in &mut self.wins {
+                        for tab in &mut other.tabs {
+                            tab.adblock = None;
+                            tab.adblock = tab.view.as_ref().and_then(|v| plugin.attach(v));
+                        }
+                    }
                     return Ok(false);
                 }
                 for other in &mut self.wins {

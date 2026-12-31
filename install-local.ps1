@@ -76,6 +76,11 @@ if ($binaryText.Contains('easylist-lightning.txt') -or
     . "$repo/installer/adblock-resources.ps1"
     $listResources = @(Get-LightningAdBlockResources $repo $binaryText)
     foreach ($resource in $listResources) { $companions.Add($resource.FullName) }
+    . "$repo/installer/adblock-dnr-resources.ps1"
+    if (Test-LightningDnrResourceRequirement $repo $binaryText) {
+        $dnrResources = @(Get-LightningDnrResources $repo $binaryText)
+        foreach ($resource in $dnrResources) { $companions.Add($resource.FullName) }
+    }
 }
 foreach ($name in @('LICENSE', 'README.md', 'AGENT.md', 'ADBLOCK.md', 'UPDATES.md', 'TOOLS.md',
     'CONTRACT.md', 'SECURITY.md', 'THIRD_PARTY.md', 'DEPENDENCIES.md', 'QA.md', 'ROADMAP.md', 'BUGS.md')) {

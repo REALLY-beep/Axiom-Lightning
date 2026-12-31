@@ -82,6 +82,10 @@ pub enum Command {
         enabled: bool,
     },
     #[cfg(feature = "adblock")]
+    AdblockDnr {
+        enabled: bool,
+    },
+    #[cfg(feature = "adblock")]
     AdblockExceptions {
         exceptions: Vec<String>,
     },

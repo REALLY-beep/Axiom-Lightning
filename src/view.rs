@@ -190,13 +190,20 @@ pub fn resize_shell(window: &Window, shell: &WebView) {
     let _ = shell.set_bounds(shell_bounds(window));
 }
 
-pub fn page(window: &Window, ctx: &mut WebContext, proxy: &Proxy, id: u64) -> Result<WebView> {
+pub fn page(
+    window: &Window,
+    ctx: &mut WebContext,
+    proxy: &Proxy,
+    id: u64,
+    extensions: bool,
+) -> Result<WebView> {
     let win = window.id();
     let (title, load) = (proxy.clone(), proxy.clone());
     let downloads = proxy.clone();
     // URL не задаётся до установки всех обязательных обработчиков.
     // Нет IPC, собственного протокола, injected JS или выдачи разрешений.
     let view = builder(ctx)
+        .with_browser_extensions_enabled(extensions)
         .with_visible(false)
         .with_download_completed_handler(move |_, path, ok| {
             let name = path

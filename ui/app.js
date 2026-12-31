@@ -575,6 +575,21 @@ networkToggle.onchange = () => send('network_monitor', {enabled: networkToggle.c
 
 const adToggle = $('#adblockToggle'), adSites = $('#adblockExceptions'), adSave = $('#adblockSave');
 let adSaved = '', adPending = null;
+const adDnr = $('#adblockDnr');
+let adDnrState = null, adDnrSaving = false;
+adDnr.onchange = () => {
+  const enabled = adDnr.checked;
+  if (!adDnrState?.visible || adDnrState.disabled || adDnrSaving) {
+    adDnr.checked = adDnrState?.requested === true;
+    return;
+  }
+  // Keep the confirmed setting until the host publishes the saved status.
+  adDnr.checked = adDnrState.requested;
+  adDnrSaving = true;
+  adDnr.disabled = true;
+  $('#adblockDnrStatus').textContent = 'Сохранение выбора…';
+  send('adblock_dnr', {enabled});
+};
 adToggle.onchange = () => send('adblock_toggle', {enabled:adToggle.checked});
 $('#adblockRefresh').onclick = () => send('adblock_status');
 adSites.oninput = () => { adSave.disabled = adSaved === adSites.value; };
@@ -588,17 +603,51 @@ adSave.onclick = () => {
   adPending = adSites.value;
   send('adblock_exceptions', {exceptions});
 };
-function adblockEngineInfo(enabled, backend, lists) {
+function adblockDnrInfo(enabled, backend, dnr) {
+  if (!dnr || dnr.allowed !== true) return {visible:false, requested:false, disabled:true, degraded:false, label:'', message:''};
+  const requested = dnr.requested === true;
+  const active = enabled === true && backend === 'dnr-experimental' && dnr.active === true && dnr.supported === true;
+  const native = enabled === true && (backend === 'legacy' || typeof backend === 'string' && backend.startsWith('adblock-rust '));
+  const unavailable = dnr.supported === false;
+  const restart = dnr.restart_required === true;
+  const disabled = unavailable && !requested && !active;
+  let label;
+  if (active) label = restart && !requested ? 'DNR: активен до перезапуска' : 'DNR: активен (экспериментальный)';
+  else if (unavailable) label = (native ? 'DNR: недоступен · работает обычный движок' : 'DNR: недоступен') + (restart ? ' · нужен перезапуск' : '');
+  else if (restart) label = requested ? 'DNR: запрошен · нужен перезапуск' : 'DNR: отключён · нужен перезапуск для обычных сессий';
+  else if (requested) label = enabled ? 'DNR: запрошен · активация не подтверждена' : 'DNR: запрошен · AdBlock выключен';
+  else label = 'DNR: выключен';
+  return {visible:true, requested, disabled, degraded:unavailable || (dnr.active === true && !active && enabled), label,
+    message:typeof dnr.message === 'string' ? dnr.message : ''};
+}
+function renderAdblockDnr(enabled, backend, dnr) {
+  const info = adblockDnrInfo(enabled, backend, dnr);
+  adDnrState = info;
+  adDnrSaving = false;
+  $('#adblockDnrPanel').hidden = !info.visible;
+  adDnr.checked = info.requested;
+  adDnr.disabled = info.disabled;
+  const status = $('#adblockDnrStatus');
+  status.textContent = info.label;
+  status.dataset.degraded = String(info.degraded);
+  const message = $('#adblockDnrMessage');
+  message.textContent = info.message;
+  message.hidden = !info.message;
+}
+function adblockEngineInfo(enabled, backend, lists, dnr) {
   if (!enabled) return {label:'Движок: не загружен', degraded:false, rows:[]};
   if (backend === 'legacy') return {label:'Базовый движок · расширенные списки недоступны', degraded:true, rows:[]};
   if (backend === 'off') return {label:'Движок: не запущен', degraded:true, rows:[]};
+  if (backend === 'dnr-experimental' && !(dnr?.allowed === true && dnr.active === true && dnr.supported === true))
+    return {label:'Движок: статус DNR не подтверждён', degraded:true, rows:[]};
   const rows = (Array.isArray(lists) ? lists : []).filter(list => list &&
     typeof list.title === 'string' && typeof list.upstream_version === 'string').map(list =>
     `${list.title} · версия ${list.upstream_version}`);
-  return {label:typeof backend === 'string' && backend ? 'Движок: ' + backend : 'Движок: нет данных',
-    degraded:!rows.length, rows};
+  return {label:backend === 'dnr-experimental' ? 'Движок: DNR (экспериментальный)' :
+    typeof backend === 'string' && backend ? 'Движок: ' + backend : 'Движок: нет данных',
+    degraded:backend !== 'dnr-experimental' && !rows.length, rows};
 }
-function renderAdblock({settings,version,blocked,excepted,byRule,error,errors,backend,lists}) {
+function renderAdblock({settings,version,blocked,excepted,byRule,error,errors,backend,lists,dnr}) {
   $('#adblockPanel').hidden = false;
   adToggle.checked = settings.enabled;
   const replace = adSites.value === adSaved || (!error && adSites.value === adPending);
@@ -606,10 +655,11 @@ function renderAdblock({settings,version,blocked,excepted,byRule,error,errors,ba
   adPending = null;
   if (replace) adSites.value = adSaved;
   adSave.disabled = adSites.value === adSaved;
-  $('#adblockStats').textContent = 'Заблокировано запросов: ' + blocked;
-  $('#adblockSkipped').textContent = 'Пропущено по исключениям: ' + excepted;
+  $('#adblockStats').textContent = 'Сетевые блокировки Lightning: ' + blocked;
+  $('#adblockSkipped').textContent = 'Пропущено по исключениям (Lightning): ' + excepted;
   $('#adblockState').textContent = settings.enabled ? (version ? 'Включён · базовые правила ' + version : 'Включён') : 'Выключен';
-  const engine = adblockEngineInfo(settings.enabled, backend, lists);
+  const engine = adblockEngineInfo(settings.enabled, backend, lists, dnr);
+  renderAdblockDnr(settings.enabled, backend, dnr);
   const engineStatus = $('#adblockBackend');
   engineStatus.textContent = engine.label;
   engineStatus.dataset.degraded = String(engine.degraded);

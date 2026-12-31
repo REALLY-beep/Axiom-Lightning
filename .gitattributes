@@ -2,3 +2,5 @@
 resources/adblock/* -text
 qa/build-safe-adblock-lists.cjs -text
 installer/notices/* -text
+resources/adblock-dnr/** -text
+qa/compile-adblock-dnr.cjs -text

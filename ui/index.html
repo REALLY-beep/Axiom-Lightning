@@ -270,14 +270,20 @@
           </div>
           <p id="adblockHint">Блокирует рекламные запросы, скрывает баннеры и рекламные карточки. На YouTube может автоматически нажать доступную кнопку «Пропустить». Часть видеорекламы может остаться. Если видео уже открыто, обновите страницу.</p>
           <p id="adblockBackend" role="status"></p>
-          <ul id="adblockLists" aria-label="Активные списки фильтров" hidden></ul>
+          <ul id="adblockLists" aria-label="Списки фильтров" hidden></ul>
+          <div id="adblockDnrPanel" hidden>
+            <label for="adblockDnr"><input id="adblockDnr" type="checkbox" disabled aria-describedby="adblockDnrHint adblockDnrStatus">DNR <span class="betaPill">Beta</span></label>
+            <p id="adblockDnrHint">Экспериментальный механизм сетевых правил WebView2. Выключен по умолчанию. При включении сайты откроются во временной отдельной сессии: входы и данные обычного профиля недоступны и не переносятся. Обычный профиль не изменяется. Чтобы включить DNR или вернуться к обычным сессиям после его выключения, закройте все окна этого профиля и перезапустите браузер. Не гарантирует блокировку видеорекламы.</p>
+            <p id="adblockDnrStatus" role="status"></p>
+            <p id="adblockDnrMessage" hidden></p>
+          </div>
           <div class="actions">
             <strong id="adblockStats" role="status"></strong>
             <span id="adblockSkipped"></span>
           </div>
           <details>
             <summary>Совпадения по правилам за этот запуск</summary>
-            <p>Считаются только заблокированные сетевые запросы во всех обычных окнах. Скрытые элементы страницы в число блокировок не входят.</p>
+            <p>Счётчик Lightning отражает только его собственные сетевые блокировки за запуск. Он не включает блокировки DNR, скрытые элементы или пропуски видеорекламы и не показывает, сколько видеорекламы было заблокировано.</p>
             <div id="adblockRules"></div>
           </details>
           <label for="adblockExceptions">Исключения сайтов</label>

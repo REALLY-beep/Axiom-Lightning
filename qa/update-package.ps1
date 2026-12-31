@@ -48,7 +48,7 @@ try {
     # accept their precise inventory without introducing new mandatory paths.
     $payloadRoot="$stage/zip/Axiom-Lightning"
     $binaryText=[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$payloadRoot/axiom-lightning.exe"))
-    if ($binaryText.Contains('easylist-lightning.txt') -or (Test-Path -LiteralPath "$payloadRoot/resources/adblock")) {
+    if ($version -eq '0.3.0-beta.5' -or $binaryText.Contains('easylist-lightning.txt') -or (Test-Path -LiteralPath "$payloadRoot/resources/adblock")) {
         . "$root/installer/adblock-resources.ps1"
         [IO.Compression.ZipFile]::ExtractToDirectory("$dest/$sourceName","$stage/source")
         $sourceRoot="$stage/source/lightning"
@@ -98,6 +98,80 @@ try {
         try {
             Expect-Rejected 'Reject unrelated extra file in AdBlock resource directory' { Get-LightningAdBlockResources $sourceRoot $binaryText }
         } finally { Remove-Item -LiteralPath $extra }
+    }
+    . "$root/installer/adblock-dnr-resources.ps1"
+    if ($version -eq '0.3.0-beta.5' -or (Test-LightningDnrResourceRequirement $payloadRoot $binaryText)) {
+        # Source archive was extracted by the base optional AdBlock check.
+        if (!(Test-Path -LiteralPath $sourceRoot -PathType Container)) { throw 'DNR requires complete base AdBlock resources' }
+        $dnr=@(Get-LightningDnrResources $sourceRoot $binaryText)
+        $dnrEntries=@($bundle.Manifest.files|Where-Object { $_.path.StartsWith('resources/adblock-dnr/',[StringComparison]::Ordinal) })
+        if ($dnrEntries.Count -ne $dnr.Count) { throw 'Unexpected DNR signed payload inventory' }
+        foreach ($record in $dnr) {
+            $entry=@($dnrEntries|Where-Object path -ceq $record.RelativePath)
+            if ($entry.Count -ne 1 -or $record.Size -ne $entry[0].size -or $record.Sha256 -cne $entry[0].sha256) {
+                throw "DNR data differs across source, ZIP and full update: $($record.RelativePath)"
+            }
+        }
+        Pass 'Exact seven DNR resources: inert manifest/control, static rules, compiled hashes, source/compiler provenance and update inventory'
+        foreach ($name in 'NOTICE.md','CC-BY-SA-3.0.html','metadata.json') {
+            if ((Get-FileHash -LiteralPath "$payloadRoot/resources/adblock-dnr/$name").Hash -cne
+                (Get-FileHash -LiteralPath "$payloadRoot/licenses/DNR-EasyList-EasyPrivacy-$name").Hash) { throw 'DNR legal notice mismatch' }
+        }
+        Pass 'DNR derivative license, attribution and provenance duplicated byte-exact in distributed Notices'
+
+        $dnrRoot=Join-Path $sourceRoot 'resources/adblock-dnr'
+        # Alter only a disposable, extracted source archive; never mutate the
+        # tracked data or registered extension/profile.
+        $manifestPath=Join-Path $dnrRoot 'extension/manifest.json'
+        $manifestBytes=[IO.File]::ReadAllBytes($manifestPath)
+        $bad=Get-Content -LiteralPath $manifestPath -Raw|ConvertFrom-Json
+        $bad|Add-Member -NotePropertyName background -NotePropertyValue ([pscustomobject]@{service_worker='unexpected.js'})
+        [IO.File]::WriteAllText($manifestPath,($bad|ConvertTo-Json -Depth 12))
+        try {
+            Expect-Rejected 'Reject executable background key in DNR manifest' { Get-LightningDnrResources $sourceRoot $binaryText }
+        } finally { [IO.File]::WriteAllBytes($manifestPath,$manifestBytes) }
+
+        $controlPath=Join-Path $dnrRoot 'extension/control.html'
+        $controlBytes=[IO.File]::ReadAllBytes($controlPath)
+        [IO.File]::WriteAllText($controlPath,'<!doctype html><script></script>')
+        try {
+            Expect-Rejected 'Reject active content in DNR control document' { Get-LightningDnrResources $sourceRoot $binaryText }
+        } finally { [IO.File]::WriteAllBytes($controlPath,$controlBytes) }
+
+        $blocksPath=Join-Path $dnrRoot 'extension/rules/blocks.json'
+        $blocksBytes=[IO.File]::ReadAllBytes($blocksPath)
+        $damaged=[byte[]]$blocksBytes.Clone()
+        $damaged[$damaged.Length-1]=$damaged[$damaged.Length-1] -bxor 1
+        [IO.File]::WriteAllBytes($blocksPath,$damaged)
+        try {
+            Expect-Rejected 'Reject altered DNR rules against extension provenance' { Get-LightningDnrResources $sourceRoot $binaryText }
+        } finally { [IO.File]::WriteAllBytes($blocksPath,$blocksBytes) }
+
+        $sample=@(Get-Content -LiteralPath $blocksPath -Raw|ConvertFrom-Json)[0]
+        $sample.action.type='redirect'
+        Expect-Rejected 'Reject non-block/allow action in DNR data semantics' {
+            Confirm-LightningDnrRules @($sample) 'blocks' ([Collections.Generic.HashSet[int]]::new())
+        }
+        $sample.action.type='block'
+        $sample.condition.resourceTypes=@('media')
+        Expect-Rejected 'Reject media resource type in DNR data semantics' {
+            Confirm-LightningDnrRules @($sample) 'blocks' ([Collections.Generic.HashSet[int]]::new())
+        }
+
+        $metadataPath=Join-Path $dnrRoot 'metadata.json'
+        $metadataBytes=[IO.File]::ReadAllBytes($metadataPath)
+        $meta=Get-Content -LiteralPath $metadataPath -Raw|ConvertFrom-Json
+        $meta.attribution=[string]$meta.attribution+' (modified in disposable fixture)'
+        [IO.File]::WriteAllText($metadataPath,($meta|ConvertTo-Json -Depth 24))
+        try {
+            Expect-Rejected 'Reject rewritten optional DNR metadata against embedded executable digest' { Get-LightningDnrResources $sourceRoot $binaryText }
+        } finally { [IO.File]::WriteAllBytes($metadataPath,$metadataBytes) }
+
+        $extraDnr=Join-Path $dnrRoot 'extension/unexpected.js'
+        [IO.File]::WriteAllText($extraDnr,'// unexpected fixture file')
+        try {
+            Expect-Rejected 'Reject arbitrary extra DNR extension file' { Get-LightningDnrResources $sourceRoot $binaryText }
+        } finally { Remove-Item -LiteralPath $extraDnr }
     }
     if (!$SkipMsiAdmin) {
         & "$PSScriptRoot/installer.ps1" -Destination $dest

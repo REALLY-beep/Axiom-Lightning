@@ -21,6 +21,33 @@ fn main() {
                 .unwrap_or_else(|_| panic!("Missing official AdBlock data: {path}"));
             println!("cargo:rustc-env={marker}={:x}", Sha256::digest(data));
         }
+        for (path, marker) in [
+            (
+                "resources/adblock-dnr/extension/manifest.json",
+                "LIGHTNING_DNR_MANIFEST_SHA256",
+            ),
+            (
+                "resources/adblock-dnr/extension/control.html",
+                "LIGHTNING_DNR_CONTROL_SHA256",
+            ),
+            (
+                "resources/adblock-dnr/extension/rules/allow.json",
+                "LIGHTNING_DNR_ALLOW_SHA256",
+            ),
+            (
+                "resources/adblock-dnr/extension/rules/blocks.json",
+                "LIGHTNING_DNR_BLOCKS_SHA256",
+            ),
+            (
+                "resources/adblock-dnr/metadata.json",
+                "LIGHTNING_DNR_METADATA_SHA256",
+            ),
+        ] {
+            println!("cargo:rerun-if-changed={path}");
+            if let Ok(data) = std::fs::read(path) {
+                println!("cargo:rustc-env={marker}={:x}", Sha256::digest(data));
+            }
+        }
     }
     println!("cargo:rerun-if-changed=ui/lightning.ico");
     let mut res = winresource::WindowsResource::new();
