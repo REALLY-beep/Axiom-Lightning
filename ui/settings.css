@@ -253,11 +253,6 @@
   color:#211612; background:linear-gradient(#ffe764,#ffc307);
   border:1px solid #bc8710; box-shadow:inset 0 1px #fffb,0 1px 2px #0003; text-shadow:0 1px #fff6;
 }
-.betaPill::after {
-  content:""; position:absolute; inset:0; pointer-events:none;
-  background:linear-gradient(105deg,transparent 25%,#ffffff8c 50%,transparent 75%);
-  transform:translateX(-130%); animation:betaShine 7s var(--ease) infinite;
-}
 .brand .betaPill { padding:2px 6px; font-size:9.5px; letter-spacing:.06em; box-shadow:inset 0 1px #fffb,0 1px 1px #0004 }
 #heading .betaPill { margin-left:-4px }
 .versionBlock span.betaPill { color:#211612; font:700 10px/1.35 'Segoe UI',system-ui,sans-serif; letter-spacing:.07em }
@@ -299,7 +294,6 @@ dialog:is(#menu,#engines,#confirm,.corePanel) {
 @keyframes arrive { from { opacity:0; transform:translateY(6px) } }
 @keyframes insertTab { from { opacity:.2; transform:translateX(-5px) } }
 @keyframes revealControl { from { opacity:.2; transform:translateY(-3px) } }
-@keyframes betaShine { 0%,86% { transform:translateX(-130%) } 100% { transform:translateX(130%) } }
 @keyframes statusPulse { 0%,100% { opacity:1; transform:scale(1) } 50% { opacity:.45; transform:scale(.8) } }
 @keyframes updateSweep { from { transform:translateX(-120%) } to { transform:translateX(310%) } }
 dialog[open] > * { animation:revealControl .16s var(--ease) }
@@ -476,7 +470,6 @@ dialog[open] > * { animation:revealControl .16s var(--ease) }
 @media (prefers-reduced-motion:reduce) {
   #start #search .submit:hover .icon,#aiButton[aria-expanded=true] .spark,
   .choices button:hover,#agentModes button:hover { transform:none }
-  .betaPill::after { display:none }
   .updateProgress i { width:100%; opacity:.38; transform:none }
   #updateResult[data-state=busy] #updateStatus::before { opacity:.75; transform:none }
 }
