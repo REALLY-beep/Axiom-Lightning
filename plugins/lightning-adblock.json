@@ -1,6 +1,6 @@
 {
   "id": "lightning.adblock",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "domains": [
     "doubleclick.net", "googlesyndication.com", "googleadservices.com",
     "adservice.google.com", "googletagservices.com", "ads.pubmatic.com",
@@ -28,12 +28,8 @@
     "ytd-action-companion-ad-renderer", "ytd-promoted-video-renderer", "ytd-video-masthead-ad-v3-renderer",
     "ytd-player-legacy-desktop-watch-ads-renderer", "ytd-engagement-panel-section-list-renderer[target-id='engagement-panel-ads']",
     "ytm-ad-slot-renderer", "ytm-promoted-sparkles-web-renderer", "ytm-companion-slot-renderer",
-    "#movie_player .ytp-ad-overlay-container", "#movie_player .ytp-ad-image-overlay",
-    "#movie_player .ytp-ad-player-overlay-instream-info", "#movie_player .ytp-ad-button-link",
-    "#movie_player .ytp-ad-action-interstitial-action-button", "#movie_player .ytp-ad-player-overlay-layout__ad-info-container",
-    "#movie_player .ytp-ad-player-overlay-layout__ad-info-container--bottom-left",
-    "#movie_player .ytp-ad-player-overlay-layout__ad-info-container--top-left",
-    "#movie_player .ytp-ad-player-overlay-instream-ad-info", "#movie_player .ytp-ad-visit-advertiser-button",
+    "#movie_player :is(.ytp-ad-overlay-container,.ytp-ad-image-overlay,.ytp-ad-player-overlay-instream-info,.ytp-ad-player-overlay-layout__ad-info-container,.ytp-ad-player-overlay-layout__ad-info-container--bottom-left,.ytp-ad-player-overlay-layout__ad-info-container--top-left,.ytp-ad-player-overlay-instream-ad-info):not(:is([role='alert'],.ytp-error)):not(:has(:is(button.ytp-skip-ad-button,button.ytp-ad-skip-button-modern,button.ytp-ad-skip-button,.ytp-skip-ad-button[role='button'],.ytp-ad-skip-button-modern[role='button'],.ytp-ad-skip-button[role='button'],button[aria-label='Пропустить рекламу'],button[aria-label='Пропустить'],button[aria-label='Skip Ads' i],button[aria-label='Skip Ad' i],[role='alert'],.ytp-error)))",
+    "#movie_player .ytp-ad-button-link", "#movie_player .ytp-ad-action-interstitial-action-button", "#movie_player .ytp-ad-visit-advertiser-button",
     "ytd-rich-item-renderer:has(ytd-ad-slot-renderer)", "ytd-rich-item-renderer:has(ytd-in-feed-ad-layout-renderer)",
     "ytd-rich-section-renderer:has(> #content > ytd-banner-promo-renderer:only-child)",
     "ytd-promoted-sparkles-text-search-renderer", "ytd-search-pyv-renderer", "ytd-statement-banner-renderer:has(a[href^='/premium'])",

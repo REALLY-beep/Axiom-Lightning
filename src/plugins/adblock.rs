@@ -595,7 +595,7 @@ mod tests {
         }
         let css = rules.css("www.youtube.com");
         assert!(css.contains(".ytp-ad-button-link"));
-        assert!(!css.contains("skip-button"));
+        assert!(css.contains(":not(:has(:is(button.ytp-skip-ad-button"));
         assert!(!rules.css("example.org").contains(".ytp-ad-button-link"));
         let active = rules.script("www.youtube.com", true);
         assert!(active.contains("yt-navigate-finish"));

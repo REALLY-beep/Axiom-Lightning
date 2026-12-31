@@ -16,9 +16,11 @@
   let skips = 0, wrong = 0;
   function setup() {
     main.innerHTML = '<div id="movie_player"><video width="160" height="90"></video>' +
-      '<button class="ytp-ad-button-link">Advertiser</button>' +
-      '<button class="ytp-play-button">Play</button>' +
-      '<button class="ytp-skip-ad-button" hidden>Skip</button></div>' +
+      '<div class="ytp-ad-overlay-container"><button class="ytp-ad-button-link">Advertiser</button>' +
+      '<div class="ytp-ad-player-overlay-layout__ad-info-container"><button class="ytp-skip-ad-button" hidden>Skip</button></div></div>' +
+      '<div class="ytp-ad-image-overlay">Unrelated ad image</div>' +
+      '<button class="ytp-play-button">Play</button><button aria-label="Skip Ad">Unrelated accessibility control</button>' +
+      '<div class="ytp-ad-player-overlay-instream-info"><div class="ytp-error" role="alert">Availability notice</div></div></div>' +
       '<button class="ytp-skip-ad-button">Unrelated button</button>';
     const player = document.getElementById('movie_player');
     const skip = player.querySelector('.ytp-skip-ad-button');
@@ -26,6 +28,19 @@
       button.onclick = () => button === skip ? skips++ : wrong++;
     }
     return {player, skip};
+  }
+
+  function cover(button) {
+    const {left, top, width, height} = button.getBoundingClientRect();
+    const layer = document.createElement('div');
+    Object.assign(layer.style, {
+      position: 'fixed', left: left + 'px', top: top + 'px',
+      width: width + 'px', height: height + 'px',
+      zIndex: '2147483647', backgroundColor: '#fff'
+    });
+    button.closest('#movie_player').append(layer);
+    assert(!button.contains(document.elementFromPoint(left + width / 2, top + height / 2)), 'fixture did not cover Skip');
+    return layer;
   }
 
   try {
@@ -68,9 +83,13 @@
     skip.hidden = true;
     player.classList.add('ad-showing');
     await settle();
-    assert(!link.checkVisibility() && !skips && !wrong, 'advertiser overlay or hidden skip');
+    assert(!link.checkVisibility() && !player.querySelector('.ytp-ad-image-overlay').checkVisibility() &&
+      !skips && !wrong, 'advertiser overlay or hidden skip');
     assert(player.querySelector('video').checkVisibility() &&
-      player.querySelector('.ytp-play-button').checkVisibility(), 'hidden media or playback controls');
+      player.querySelector('.ytp-play-button').checkVisibility() &&
+      player.querySelector('.ytp-error').checkVisibility(), 'hidden media, playback controls or availability notice');
+    assert(skip.parentElement.checkVisibility() &&
+      skip.closest('.ytp-ad-overlay-container').checkVisibility(), 'cosmetics hid Skip ancestors');
     skip.setAttribute('aria-disabled', 'true');
     skip.hidden = false;
     await settle();
@@ -81,12 +100,41 @@
     await settle();
     assert(skips === 1 && !wrong, 'missed or repeated skip');
 
+    const occlusion = cover(skip);
+    await settle();
+    occlusion.remove();
+    await settle();
+    assert(skips === 1 && !wrong, 'clicked twice after transient occlusion');
+
+    // The same element is reused in a consecutive ad without clearing ad-showing.
+    const wrapper = skip.parentElement;
+    wrapper.hidden = true;
+    await settle();
+    assert(skips === 1 && !wrong, 'clicked in a hidden ancestor');
+    wrapper.hidden = false;
+    await settle();
+    assert(skips === 2 && !wrong, 'did not re-arm after hidden ancestor');
+
+    wrapper.setAttribute('aria-disabled', 'true');
+    await settle();
+    assert(skips === 2 && !wrong, 'clicked in a disabled ancestor');
+    wrapper.removeAttribute('aria-disabled');
+    await settle();
+    assert(skips === 3 && !wrong, 'did not re-arm after disabled ancestor');
+
+    // No site navigation or playback event; the old player disappears before
+    // the replacement is inserted and the fallback has to discover the new one.
+    player.remove();
+    await settle();
     const next = setup();
-    document.dispatchEvent(new Event('yt-navigate-finish'));
     next.player.classList.add('ad-showing');
     next.skip.hidden = false;
+    const obstruction = cover(next.skip);
     await settle();
-    assert(skips === 2 && !wrong, 'replacement player');
+    assert(skips === 3 && !wrong, 'clicked covered Skip');
+    obstruction.remove();
+    await settle();
+    assert(skips === 4 && !wrong, 'replacement player or removal-only mutation');
     const variant = setup();
     variant.skip.remove();
     const control = document.createElement('div');
@@ -98,7 +146,30 @@
     variant.player.classList.add('ad-interrupting');
     document.dispatchEvent(new Event('yt-player-updated'));
     await settle();
-    assert(skips === 3 && !wrong, 'role button on replacement player');
+    assert(skips === 5 && !wrong, 'role button on replacement player');
+    const labelled = setup();
+    labelled.skip.remove();
+    const slot = document.createElement('div');
+    slot.className = 'ytp-ad-skip-button-slot';
+    slot.innerHTML = '<button aria-label="Skip ads">Skip</button>';
+    labelled.player.append(slot);
+    slot.firstElementChild.onclick = () => skips++;
+    labelled.player.classList.add('ad-showing');
+    await settle();
+    assert(skips === 6 && !wrong, 'official skip slot with case variant');
+
+    // A SPA can keep its previous player connected but hidden while adding
+    // a visible replacement with the same ID. Do not bind the stale player.
+    labelled.player.hidden = true;
+    const duplicate = document.createElement('div');
+    duplicate.id = 'movie_player';
+    duplicate.className = 'ad-showing';
+    duplicate.innerHTML = '<video width="160" height="90"></video><button class="ytp-skip-ad-button">Skip</button>';
+    duplicate.querySelector('button').onclick = () => skips++;
+    main.append(duplicate);
+    await settle();
+    assert(skips === 7 && !wrong, 'visible duplicate ID player did not replace hidden player');
+
     apply(site, '', null);
     const after = payload();
     notify(after);
@@ -108,7 +179,7 @@
     off.player.classList.add('ad-showing');
     off.skip.hidden = false;
     await settle();
-    assert(skips === 3 && !wrong && document.adoptedStyleSheets.length === count &&
+    assert(skips === 7 && !wrong && document.adoptedStyleSheets.length === count &&
       off.player.querySelector('.ytp-ad-button-link').checkVisibility(), 'incomplete cleanup');
     result.textContent = 'Player simulation passed';
   } catch (error) {
