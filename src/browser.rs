@@ -30,6 +30,7 @@ struct Tab {
     traffic: Option<crate::traffic::Subscription>,
     #[cfg(feature = "adblock")]
     adblock: Option<crate::plugins::adblock::Subscription>,
+    page_css: Option<crate::plugins::page_css::Subscription>,
     view: Option<WebView>,
 }
 
@@ -46,6 +47,7 @@ impl Tab {
             traffic: None,
             #[cfg(feature = "adblock")]
             adblock: None,
+            page_css: None,
             view: None,
         }
     }
@@ -158,6 +160,7 @@ impl Win {
             .and_then(|m| crate::traffic::Subscription::attach(&page, m.counters.clone()).ok());
         #[cfg(feature = "adblock")]
         let adblock = _plugins.adblock.attach(&page);
+        let page_css = crate::plugins::page_css::attach(&page, _plugins.page_css());
         if index != self.active || self.minimized.get() {
             view::background(&page, true);
         }
@@ -166,6 +169,7 @@ impl Win {
         {
             tab.adblock = adblock;
         }
+        tab.page_css = page_css;
         #[cfg(feature = "network-monitor")]
         {
             tab.traffic = traffic;
@@ -632,6 +636,7 @@ impl Browser {
         let mut all = false;
         let mut focus = false;
         let mut notice = None;
+        let mut refresh_page_css = false;
         if self.library.private
             && matches!(
                 &cmd,
@@ -1006,6 +1011,9 @@ impl Browser {
             }
             Command::Plugin { request } => {
                 let result = self.plugins.apply(request, win.tabs.len());
+                // Only state-changing requests return Ok(None); invoke returns
+                // the command text and cannot alter loaded plugins.
+                refresh_page_css = matches!(result, Ok(None));
                 notice = match result {
                     // Always distinguish manifest text from host diagnostics.
                     Ok(text) => text.map(|body| format!("Плагин · {body}")),
@@ -1030,6 +1038,22 @@ impl Browser {
         }
         if let Some(text) = notice {
             self.wins[index].notice(&text);
+        }
+        if refresh_page_css {
+            // Plugin enable/disable/unload/remove changes page CSS for every
+            // already loaded tab, including tabs opened before installation.
+            // Dropping the old subscription removes its sheet; the new one
+            // applies the current registry snapshot to the live document.
+            let snapshot = self.plugins.page_css();
+            for other in &mut self.wins {
+                for tab in &mut other.tabs {
+                    tab.page_css = None;
+                    tab.page_css = tab
+                        .view
+                        .as_ref()
+                        .and_then(|view| crate::plugins::page_css::attach(view, snapshot.clone()));
+                }
+            }
         }
         Ok(false)
     }

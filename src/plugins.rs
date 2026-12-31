@@ -1,10 +1,12 @@
-//! Lightning Plugin SDK 0.1. The host owns this registry and supplies a count
-//! for the calling window. Plugins are data and never receive host objects.
+//! Lightning Plugin SDK 0.1/0.2. The host owns this registry and supplies a
+//! count for the calling window. Plugins are data and never receive host
+//! objects; 0.2 adds only declarative, domain-scoped page CSS.
 #[cfg(feature = "adblock")]
 pub mod adblock;
 mod manifest;
 #[cfg(feature = "network-monitor")]
 pub mod network;
+pub mod page_css;
 #[cfg(feature = "skydive")]
 pub mod skydive;
 mod storage;
@@ -112,7 +114,9 @@ impl Entry {
         if !self.authorized() {
             return Err("Не подтверждены все разрешения этой версии плагина".into());
         }
-        let raw = storage::read(&self.path(directory), manifest::MAX_BYTES)
+        // 0.2 manifests may reach 64 KiB; Manifest::parse enforces the 16 KiB
+        // limit for 0.1 after the file has been read and decoded.
+        let raw = storage::read(&self.path(directory), manifest::MAX_READ)
             .map_err(|_| "Не удалось прочитать файл плагина")?;
         if digest(&raw) != self.digest {
             return Err(CHANGED.into());
@@ -196,6 +200,27 @@ impl Registry {
 
     pub fn views(&self, tab_count: usize) -> Vec<PluginView> {
         self.entries.iter().map(|p| p.view(tab_count)).collect()
+    }
+
+    /// Declarative page CSS from loaded, authorised plugins only. Disabled,
+    /// unloaded, unauthorised or broken entries contribute nothing, and their
+    /// manifest files are never read here.
+    pub fn page_css(&self) -> page_css::Snapshot {
+        let mut snapshot = page_css::Snapshot::default();
+        for entry in &self.entries {
+            if let Some(manifest) = entry.active() {
+                snapshot.extend(manifest.page_css());
+            }
+        }
+        snapshot
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn has_page_css(&self) -> bool {
+        self.entries
+            .iter()
+            .filter_map(Entry::active)
+            .any(|manifest| !manifest.page_css().is_empty())
     }
 
     fn position(&self, id: &str) -> Result<usize, String> {
