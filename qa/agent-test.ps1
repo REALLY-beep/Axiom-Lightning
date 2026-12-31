@@ -245,7 +245,7 @@ function CheckAgentMcp([string]$session, [string]$url, $active) {
         SendMcpMessage $mcp @{ jsonrpc = '2.0'; method = 'notifications/initialized' }
         SendMcpMessage $mcp @{ jsonrpc = '2.0'; id = 2; method = 'tools/list'; params = @{} }
         $discovery = ReceiveMcpReply $mcp 2
-        $names = @('tabs','activate','close','open','inspect','click','type','wait','screenshot','downloads','log','stop','run')
+        $names = @('capabilities','tabs','activate','close','open','inspect','dom','click','type','wait','screenshot','downloads','log','stop','run')
         if (Compare-Object $names @($discovery.tools | ForEach-Object { $_.name }) -CaseSensitive) {
             throw 'The MCP tool names do not match the CLI actions'
         }

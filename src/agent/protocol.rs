@@ -8,7 +8,7 @@ use std::{
 };
 
 const LIMIT: usize = 64 * 1024;
-const USAGE: &str = "agent --session NAME <tabs [list] | activate N | close N | open URL | inspect [--interactive] | click @N | type @N TEXT | wait --text TEXT [--timeout-ms N] | screenshot [PATH] | downloads [list] | log | stop | run JSON_ARRAY | mcp>";
+const USAGE: &str = "agent --session NAME <capabilities | tabs [list] | activate N | close N | open URL | inspect [--interactive] | dom SELECTOR [--limit N] | click @N | type @N TEXT | wait --text TEXT [--timeout-ms N] | screenshot [PATH] | downloads [list] | log | stop | run JSON_ARRAY | mcp>";
 
 pub fn run(args: &[String], mut call: impl FnMut(Value) -> Result<Value>) -> Result<()> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
@@ -17,12 +17,23 @@ pub fn run(args: &[String], mut call: impl FnMut(Value) -> Result<Value>) -> Res
         ["--help" | "-h" | "help"] => return Ok(writeln!(io::stdout().lock(), "{USAGE}")?),
         _ => {}
     }
-    let mut result = call(parse_cli(&args)?)?;
+    let mut result = execute(&args, &mut call)?;
     if let ["screenshot", path] = args.as_slice() {
         result = save_png(path, &result)?;
     }
     writeln!(io::stdout().lock(), "{result}")?;
     Ok(())
+}
+
+// Capabilities are static metadata, so they never need the worker, a session,
+// or an enabled agent policy.
+fn execute(args: &[&str], call: &mut impl FnMut(Value) -> Result<Value>) -> Result<Value> {
+    let request = parse_cli(args)?;
+    if request["action"] == "capabilities" {
+        Ok(capabilities())
+    } else {
+        call(request)
+    }
 }
 
 fn save_png(path: &str, result: &Value) -> Result<Value> {
@@ -36,12 +47,17 @@ fn save_png(path: &str, result: &Value) -> Result<Value> {
 
 fn parse_cli(args: &[&str]) -> Result<Value> {
     let params = match args {
-        ["tabs" | "downloads" | "inspect" | "screenshot" | "log" | "stop"]
+        ["capabilities"]
+        | ["tabs" | "downloads" | "inspect" | "screenshot" | "log" | "stop"]
         | ["tabs" | "downloads", "list"]
         | ["inspect", "--interactive"]
         | ["screenshot", _] => json!({}),
         ["open", url] => json!({"url":url}),
         ["activate" | "close", tab] => json!({"tab":tab.parse::<u64>()?}),
+        ["dom", selector] => json!({"selector":selector}),
+        ["dom", selector, "--limit", limit] => {
+            json!({"selector":selector, "limit":limit.parse::<u64>()?})
+        }
         ["click", target] => json!({"ref":target}),
         ["type", target, text] => json!({"ref":target, "text":text}),
         ["wait", "--text", text] => json!({"text":text}),
@@ -54,8 +70,13 @@ fn parse_cli(args: &[&str]) -> Result<Value> {
     command(args[0], params)
 }
 
-// Each tool declares its allowed properties. Only timeout_ms is optional.
+// Each tool declares its allowed properties. Only timeout_ms and limit are optional.
 const TOOLS: &[(&str, &str, &[&str])] = &[
+    (
+        "capabilities",
+        "Describe agent capabilities, access modes, tools, and limits. Works without a running session.",
+        &[],
+    ),
     ("tabs", "List tabs in this session.", &[]),
     ("activate", "Activate a tab by its ID.", &["tab"]),
     ("close", "Close a tab by its ID.", &["tab"]),
@@ -64,6 +85,11 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
         "inspect",
         "List interactive elements and their references.",
         &[],
+    ),
+    (
+        "dom",
+        "Query main-document elements by CSS selector (read-only, bounded summaries).",
+        &["selector", "limit"],
     ),
     ("click", "Click an element from inspect.", &["ref"]),
     (
@@ -112,7 +138,7 @@ fn schema(keys: &[&str], step: Option<&str>) -> Value {
         required.push("action");
     }
     for &key in keys {
-        if key != "timeout_ms" {
+        if !matches!(key, "timeout_ms" | "limit") {
             required.push(key);
         }
         properties[key] = match key {
@@ -120,6 +146,8 @@ fn schema(keys: &[&str], step: Option<&str>) -> Value {
             "ref" => json!({"type":"string","pattern":"^@[0-9]+$"}),
             "name" => json!({"type":"string","minLength":1}),
             "timeout_ms" => json!({"type":"integer","minimum":1,"maximum":30000,"default":5000}),
+            "selector" => json!({"type":"string","minLength":1,"maxLength":256,"pattern":"\\S"}),
+            "limit" => json!({"type":"integer","minimum":1,"maximum":50,"default":20}),
             "steps" => {
                 let mut variants = Vec::new();
                 for &(action, _, args) in TOOLS {
@@ -155,19 +183,29 @@ fn command(action: &str, mut args: Value) -> Result<Value> {
 }
 
 pub(super) fn validate(args: &mut Value, step: bool) -> Result<()> {
-    let action = args["action"].as_str().context("Expected an action")?;
+    let action = args["action"]
+        .as_str()
+        .context("Expected an action")?
+        .to_owned();
     ensure!(
         action != "run" || cfg!(feature = "skydive"),
         "Skydive not installed"
     );
-    ensure!(!step || STEPS.contains(&action), "Unsupported step");
+    ensure!(
+        !step || STEPS.contains(&action.as_str()),
+        "Unsupported step"
+    );
     let &(_, _, keys) = TOOLS
         .iter()
-        .find(|t| t.0 == action)
+        .find(|t| t.0 == action.as_str())
         .context("Unknown tool")?;
-    let named = step && matches!(action, "click" | "type") && args.get("name").is_some();
+    let named = step && matches!(action.as_str(), "click" | "type") && args.get("name").is_some();
+    ensure!(args.is_object(), "Expected an object");
     if action == "wait" && args.get("timeout_ms").is_none() {
         args["timeout_ms"] = json!(5000);
+    }
+    if action == "dom" && args.get("limit").is_none() {
+        args["limit"] = json!(20);
     }
     let fields = args.as_object_mut().context("Expected an object")?;
     ensure!(
@@ -183,6 +221,10 @@ pub(super) fn validate(args: &mut Value, step: bool) -> Result<()> {
             "tab" => value.is_u64(),
             "name" => value.as_str().is_some_and(|s| !s.is_empty()),
             "timeout_ms" => matches!(value.as_u64(), Some(1..=30000)),
+            "selector" => value
+                .as_str()
+                .is_some_and(|s| s.len() <= 256 && !s.trim().is_empty()),
+            "limit" => matches!(value.as_u64(), Some(1..=50)),
             "ref" => value
                 .as_str()
                 .and_then(|s| s.strip_prefix('@'))
@@ -202,6 +244,145 @@ pub(super) fn validate(args: &mut Value, step: bool) -> Result<()> {
         ensure!(valid, "Invalid {key}");
     }
     Ok(())
+}
+
+const RESOURCE_URI: &str = "lightning://capabilities";
+
+const INSTRUCTIONS: &str = "Axiom Lightning is a Windows/WebView2 browser that exposes an isolated agent browsing session with its own WebView2 profile over CLI and MCP. Start with tools/list, then call `capabilities` (or read resource `lightning://capabilities`) for the full machine-readable map of tools, limits and boundaries. Typical flow: `open` a URL (the user must confirm each new site origin), then read the page with `inspect` or `dom` before using `click`, `type`, `wait` or `screenshot`. Access modes: read (read-only tools only), confirm (the user confirms each click, type, screenshot and download) and auto (after origin approval, clicks, typing and screenshots run without prompts; downloads still ask). Read-only tools (capabilities, tabs, inspect, dom, wait, downloads list, log) never change the page. Limits: 16 tabs per session, inspect returns up to 200 elements and 16000 text chars, dom takes a CSS selector up to 256 chars and limit 1..=50 (default 20), wait timeout 1..=30000 ms, request line 64 KiB, screenshots are PNG. Not supported: arbitrary JavaScript evaluation, frames, reading form control values/passwords/cookies/HTML, file uploads, plugin installation, or access to the user's normal browser tabs.";
+
+const TOOL_LIMITS: &[(&str, &str)] = &[
+    (
+        "capabilities",
+        "No session or worker required; no side effects.",
+    ),
+    ("tabs", "Up to 16 tabs per session."),
+    ("activate", "Tab id from tabs."),
+    ("close", "Tab id from tabs."),
+    (
+        "open",
+        "Up to 16 tabs; HTTPS or localhost HTTP; each new origin needs approval.",
+    ),
+    (
+        "inspect",
+        "Up to 200 interactive elements and 16000 text chars.",
+    ),
+    ("dom", "selector <= 256 chars; limit 1..=50, default 20."),
+    (
+        "click",
+        "Waits up to 5 s; disabled in read mode; confirmed in confirm mode.",
+    ),
+    (
+        "type",
+        "No password, file or hidden inputs; disabled in read mode; confirmed in confirm mode.",
+    ),
+    ("wait", "timeout_ms 1..=30000, default 5000."),
+    (
+        "screenshot",
+        "PNG of the active tab; disabled in read mode; confirmed in confirm mode.",
+    ),
+    (
+        "downloads",
+        "Up to 50 records; downloads are denied in read mode and confirmed in confirm/auto.",
+    ),
+    ("log", "Last 50 action entries."),
+    ("stop", "Ends the background worker and closes its tabs."),
+    (
+        "run",
+        "Skydive: 1–16 steps from open, tabs, activate, close, inspect, click, type, wait, downloads.",
+    ),
+];
+
+/// Stable JSON map shared by the CLI `capabilities` command, the MCP
+/// `capabilities` tool and the `lightning://capabilities` resource.
+pub fn capabilities() -> Value {
+    let version = env!("CARGO_PKG_VERSION");
+    let major = version
+        .split('.')
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    let tools: Vec<Value> = TOOLS
+        .iter()
+        .filter(|(name, _, _)| *name != "run" || cfg!(feature = "skydive"))
+        .map(|&(name, description, _)| {
+            let limits = TOOL_LIMITS
+                .iter()
+                .find(|(tool, _)| *tool == name)
+                .map(|(_, limits)| *limits)
+                .unwrap_or("");
+            json!({
+                "name": name,
+                "description": description,
+                "readOnly": matches!(name, "capabilities" | "tabs" | "inspect" | "dom" | "wait" | "downloads" | "log"),
+                "limits": limits
+            })
+        })
+        .collect();
+    json!({
+        "product": "Axiom Lightning",
+        "version": version,
+        "stage": if major < 1 { "beta" } else { "stable" },
+        "platform": {"os":"Windows", "arch":"x64", "engine":"WebView2"},
+        "features": {"skydive": cfg!(feature = "skydive")},
+        "access": {
+            "model": "Isolated agent profile/session with its own WebView2 profile and tabs; separate from the user's normal browsing session.",
+            "modes": ["read", "confirm", "auto"],
+            "modeDetails": {
+                "read": "Page text, inspect, dom, wait, tabs, downloads list and log only. Clicks, typing, screenshots and downloads are denied.",
+                "confirm": "Read access plus explicit user confirmation before each click, type, screenshot and download.",
+                "auto": "After a site origin is approved, clicks, typing and screenshots run without prompts; downloads still require confirmation."
+            },
+            "originConfirmation": "Each new site origin requires explicit confirmation in the native Lightning dialog. Approval lasts for the current session process; redirects and subresources outside approved origins are blocked.",
+            "maxOriginsPerSession": 32,
+            "idleTimeoutSeconds": 600
+        },
+        "pageActions": ["inspect", "dom", "click", "type", "wait", "screenshot"],
+        "notSupported": [
+            "Arbitrary JavaScript evaluation or script injection",
+            "Nested frames and iframes",
+            "Reading values of password, file, hidden or other form controls, cookies, localStorage or raw HTML",
+            "File upload pickers",
+            "Installing or managing plugins through the agent CLI/MCP endpoint",
+            "Controlling the user's normal browser tabs or profile",
+            "Network requests outside approved origins or request interception",
+            "Downloads without confirmation in confirm/auto modes; any downloads in read mode"
+        ],
+        "limits": {
+            "tabsPerSession": 16,
+            "sessionNameChars": 32,
+            "originsPerSession": 32,
+            "inspectElements": 200,
+            "inspectTextChars": 16000,
+            "domSelectorChars": 256,
+            "domMatchesDefault": 20,
+            "domMatchesMax": 50,
+            "domCountCap": 5000,
+            "domClassesMax": 16,
+            "domClassChars": 64,
+            "domIdChars": 128,
+            "domHrefChars": 512,
+            "domAttrChars": 256,
+            "domTextChars": 160,
+            "waitTimeoutMsDefault": 5000,
+            "waitTimeoutMsMax": 30000,
+            "requestBytes": LIMIT,
+            "skydiveStepsMax": 16,
+            "downloadRecords": 50,
+            "logEntries": 50,
+            "screenshotFormat": "PNG",
+            "idleTimeoutSeconds": 600
+        },
+        "tools": tools,
+        "instructions": {
+            "cli": "axiom-lightning.exe agent [--session NAME] capabilities",
+            "mcp": "Call the capabilities tool or read resource lightning://capabilities. Open a URL, then use read-only inspect or dom before click, type, wait or screenshot."
+        },
+        "mcp": {
+            "transport": "stdio (newline-delimited JSON-RPC 2.0)",
+            "resource": RESOURCE_URI,
+            "protocolVersions": ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
+        }
+    })
 }
 
 fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
@@ -227,11 +408,38 @@ fn reply(request: Value, call: &mut impl FnMut(Value) -> Result<Value>) -> Optio
                 .as_str()
                 .filter(|v| matches!(*v, "2024-11-05" | "2025-03-26" | "2025-06-18"))
                 .unwrap_or("2025-11-25");
-            json!({"protocolVersion":version,"capabilities":{"tools":{}},
-                "serverInfo":{"name":"axiom-lightning","version":env!("CARGO_PKG_VERSION")}})
+            json!({
+                "protocolVersion": version,
+                "capabilities": {"tools": {}, "resources": {}},
+                "serverInfo": {"name": "axiom-lightning", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": INSTRUCTIONS
+            })
         }
         "ping" => json!({}),
         "tools/list" => json!({"tools":tools()}),
+        "resources/list" => json!({
+            "resources": [{
+                "uri": RESOURCE_URI,
+                "name": "capabilities",
+                "description": "Machine-readable map of Axiom Lightning agent tools, access modes, limits and boundaries.",
+                "mimeType": "application/json"
+            }]
+        }),
+        "resources/read" => {
+            let Some(uri) = params["uri"].as_str() else {
+                return Some(rpc_error(id, -32602, "Missing resource URI"));
+            };
+            if uri != RESOURCE_URI {
+                return Some(rpc_error(id, -32002, "Resource not found"));
+            }
+            json!({
+                "contents": [{
+                    "uri": RESOURCE_URI,
+                    "mimeType": "application/json",
+                    "text": capabilities().to_string()
+                }]
+            })
+        }
         "tools/call" => {
             let Some(name) = params["name"].as_str() else {
                 return Some(rpc_error(id, -32602, "Missing tool name"));
@@ -244,7 +452,14 @@ fn reply(request: Value, call: &mut impl FnMut(Value) -> Result<Value>) -> Optio
                 Ok(command) => command,
                 Err(e) => return Some(rpc_error(id, -32602, &format!("{e:#}"))),
             };
-            match call(command) {
+            // Capabilities are static metadata and must work without a worker
+            // or an enabled policy, so they never reach the host callback.
+            let outcome = if name == "capabilities" {
+                Ok(capabilities())
+            } else {
+                call(command)
+            };
+            match outcome {
                 Ok(data) if name == "screenshot" => match data["png"].as_str() {
                     Some(png) => {
                         json!({"content":[{"type":"image","mimeType":"image/png","data":png}]})
@@ -312,6 +527,7 @@ mod tests {
     #[test]
     fn cli_normalizes_args_and_preserves_text() {
         for (args, expected) in [
+            (vec!["capabilities"], json!({"action":"capabilities"})),
             (vec!["tabs", "list"], json!({"action":"tabs"})),
             (vec!["downloads"], json!({"action":"downloads"})),
             (
@@ -321,6 +537,14 @@ mod tests {
             (
                 vec!["inspect", "--interactive"],
                 json!({"action":"inspect"}),
+            ),
+            (
+                vec!["dom", "main .item[data-id]"],
+                json!({"action":"dom","selector":"main .item[data-id]","limit":20}),
+            ),
+            (
+                vec!["dom", "a[href]", "--limit", "50"],
+                json!({"action":"dom","selector":"a[href]","limit":50}),
             ),
             (vec!["activate", "4"], json!({"action":"activate","tab":4})),
             (vec!["close", "5"], json!({"action":"close","tab":5})),
@@ -344,9 +568,11 @@ mod tests {
         ] {
             assert_eq!(parse_cli(&args).unwrap(), expected);
         }
+        let long_selector = "a".repeat(257);
         for args in [
             vec![],
             vec!["tabs", "extra"],
+            vec!["capabilities", "extra"],
             vec!["close", "-1"],
             vec!["type", "@1"],
             vec!["click", "@"],
@@ -354,9 +580,161 @@ mod tests {
             vec!["wait", "--text", "x", "--timeout-ms", "0"],
             vec!["wait", "--text", "x", "--timeout-ms", "30001"],
             vec!["run", "{}"],
+            vec!["dom"],
+            vec!["dom", ""],
+            vec!["dom", "   "],
+            vec!["dom", long_selector.as_str()],
+            vec!["dom", "a", "--limit"],
+            vec!["dom", "a", "--limit", "0"],
+            vec!["dom", "a", "--limit", "51"],
+            vec!["dom", "a", "--limit", "x"],
+            vec!["dom", "a", "--limit", "5", "extra"],
+            vec!["dom", "a", "--other", "5"],
         ] {
-            assert!(parse_cli(&args).is_err());
+            assert!(parse_cli(&args).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn dom_schema_and_validation_are_strict() {
+        let caps = command("capabilities", json!({})).unwrap();
+        assert_eq!(caps, json!({"action":"capabilities"}));
+        assert_eq!(
+            command("dom", json!({"selector":"#main"})).unwrap(),
+            json!({"action":"dom","selector":"#main","limit":20})
+        );
+        assert_eq!(
+            command("dom", json!({"selector":" a ","limit":1})).unwrap()["limit"],
+            1
+        );
+        assert_eq!(
+            command("dom", json!({"selector":"a","limit":50})).unwrap()["limit"],
+            50
+        );
+        for bad in [
+            json!({}),
+            json!({"selector":""}),
+            json!({"selector":"  \t"}),
+            json!({"selector":"a".repeat(257)}),
+            json!({"selector":7}),
+            json!({"selector":"a","limit":0}),
+            json!({"selector":"a","limit":51}),
+            json!({"selector":"a","limit":-1}),
+            json!({"selector":"a","limit":"5"}),
+            json!({"selector":"a","limit":2.5}),
+            json!({"selector":"a","limit":null}),
+            json!({"selector":"a","limit":true}),
+            json!({"selector":"a","value":"secret"}),
+            json!({"selector":"a","extra":1}),
+        ] {
+            assert!(command("dom", bad.clone()).is_err(), "{bad}");
+        }
+        let tools = tools();
+        let dom = tools.iter().find(|t| t["name"] == "dom").unwrap();
+        assert_eq!(dom["inputSchema"]["required"], json!(["selector"]));
+        assert_eq!(
+            dom["inputSchema"]["properties"]["selector"],
+            json!({"type":"string","minLength":1,"maxLength":256,"pattern":"\\S"})
+        );
+        assert_eq!(
+            dom["inputSchema"]["properties"]["limit"],
+            json!({"type":"integer","minimum":1,"maximum":50,"default":20})
+        );
+        assert_eq!(dom["inputSchema"]["additionalProperties"], false);
+        let caps = tools.iter().find(|t| t["name"] == "capabilities").unwrap();
+        assert_eq!(caps["inputSchema"]["properties"], json!({}));
+        assert_eq!(caps["inputSchema"]["required"], json!([]));
+        assert_eq!(caps["inputSchema"]["additionalProperties"], false);
+        assert_eq!(tools.len(), if cfg!(feature = "skydive") { 15 } else { 14 });
+    }
+
+    #[test]
+    fn capabilities_document_tools_access_and_limits() {
+        let caps = capabilities();
+        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(caps["product"], "Axiom Lightning");
+        assert_eq!(caps["version"], version);
+        let major = version.split('.').next().unwrap().parse::<u64>().unwrap();
+        assert_eq!(caps["stage"], if major < 1 { "beta" } else { "stable" });
+        assert_eq!(
+            caps["platform"],
+            json!({"os":"Windows","arch":"x64","engine":"WebView2"})
+        );
+        assert_eq!(caps["features"]["skydive"], cfg!(feature = "skydive"));
+        assert_eq!(caps["access"]["modes"], json!(["read", "confirm", "auto"]));
+        assert!(
+            caps["access"]["model"]
+                .as_str()
+                .unwrap()
+                .contains("WebView2")
+        );
+        assert!(
+            caps["access"]["originConfirmation"]
+                .as_str()
+                .unwrap()
+                .contains("origin")
+        );
+        assert_eq!(
+            caps["pageActions"],
+            json!(["inspect", "dom", "click", "type", "wait", "screenshot"])
+        );
+        assert_eq!(caps["limits"]["tabsPerSession"], 16);
+        assert_eq!(caps["limits"]["inspectElements"], 200);
+        assert_eq!(caps["limits"]["inspectTextChars"], 16000);
+        assert_eq!(caps["limits"]["domSelectorChars"], 256);
+        assert_eq!(caps["limits"]["domMatchesDefault"], 20);
+        assert_eq!(caps["limits"]["domMatchesMax"], 50);
+        assert_eq!(caps["limits"]["domTextChars"], 160);
+        assert_eq!(caps["limits"]["requestBytes"], 64 * 1024);
+        assert_eq!(caps["limits"]["waitTimeoutMsMax"], 30000);
+        assert_eq!(caps["mcp"]["resource"], "lightning://capabilities");
+        let names: Vec<_> = caps["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), if cfg!(feature = "skydive") { 15 } else { 14 });
+        assert!(names.contains(&"capabilities"));
+        assert!(names.contains(&"dom"));
+        assert_eq!(names.contains(&"run"), cfg!(feature = "skydive"));
+        let dom = caps["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "dom")
+            .unwrap();
+        assert_eq!(dom["readOnly"], true);
+        assert!(dom["limits"].as_str().unwrap().contains("256"));
+        assert!(
+            caps["notSupported"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str().unwrap().contains("JavaScript"))
+        );
+        assert!(
+            caps["notSupported"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str().unwrap().contains("plugins"))
+        );
+    }
+
+    #[test]
+    fn cli_capabilities_never_reach_the_host_callback() {
+        let mut called = false;
+        let result = execute(&["capabilities"], &mut |_| {
+            called = true;
+            panic!("capabilities must not call the host");
+        })
+        .unwrap();
+        assert!(!called);
+        assert_eq!(result, capabilities());
+        assert!(parse_cli(&["--help"]).is_err());
+        assert!(USAGE.contains("capabilities"));
+        assert!(USAGE.contains("dom SELECTOR [--limit N]"));
     }
 
     #[test]
@@ -376,6 +754,8 @@ mod tests {
             json!([{"action":"type","name":"Name","ref":"@2","text":"x"}]),
             json!([{"action":"click","name":false}]),
             json!([{"action":"screenshot"}]),
+            json!([{"action":"dom","selector":"a"}]),
+            json!([{"action":"capabilities"}]),
         ] {
             assert!(command("run", json!({"steps":steps})).is_err());
         }
@@ -419,9 +799,15 @@ mod tests {
         assert_eq!(responses.len(), 5);
         assert_eq!(responses[0]["id"], "init");
         assert_eq!(responses[0]["result"]["protocolVersion"], "2025-06-18");
+        assert!(responses[0]["result"]["capabilities"]["tools"].is_object());
+        assert!(responses[0]["result"]["capabilities"]["resources"].is_object());
+        let instructions = responses[0]["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("lightning://capabilities"));
+        assert!(instructions.contains("inspect"));
+        assert!(instructions.contains("dom"));
         assert_eq!(
             responses[1]["result"]["tools"].as_array().unwrap().len(),
-            if cfg!(feature = "skydive") { 13 } else { 12 }
+            if cfg!(feature = "skydive") { 15 } else { 14 }
         );
         assert_eq!(responses[2]["result"]["content"][0]["text"], "[1,2]");
         assert_eq!(
@@ -429,6 +815,78 @@ mod tests {
             json!({"type":"image","data":"aQ==","mimeType":"image/png"})
         );
         assert_eq!(responses[4]["result"]["isError"], true);
+    }
+
+    #[test]
+    fn mcp_exposes_capabilities_resources_and_validates_dom() {
+        let long_selector = "a".repeat(257);
+        let input = format!(
+            concat!(
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n"
+            ),
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"lightning://capabilities"}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"lightning://unknown"}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"capabilities"}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"dom","arguments":{"selector":"main .row"}}}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"dom","arguments":{"selector":"b","limit":5}}}"#,
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"dom","arguments":{"selector":"a","limit":0}}}"#,
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"dom","arguments":{"selector":"a","limit":51}}}"#,
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"dom","arguments":{"selector":"   "}}}"#,
+            r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"dom","arguments":{"selector":"__LONG__"}}}"#,
+        )
+        .replace("__LONG__", &long_selector);
+        let responses = transcript(&input, |cmd| match cmd["action"].as_str() {
+            Some("dom") => {
+                match cmd["selector"].as_str() {
+                    Some("main .row") => assert_eq!(cmd["limit"], 20),
+                    Some("b") => assert_eq!(cmd["limit"], 5),
+                    other => panic!("Unexpected selector {other:?}"),
+                }
+                Ok(json!({"count":1,"matches":[],"truncated":false}))
+            }
+            _ => panic!("Unexpected host command: {cmd}"),
+        });
+        assert_eq!(responses.len(), 12);
+        assert_eq!(responses[0]["result"]["protocolVersion"], "2025-03-26");
+        assert!(responses[0]["result"]["instructions"].is_string());
+        assert_eq!(
+            responses[0]["result"]["capabilities"]["resources"],
+            json!({})
+        );
+        assert_eq!(
+            responses[1]["result"]["resources"][0]["uri"],
+            "lightning://capabilities"
+        );
+        assert_eq!(
+            responses[1]["result"]["resources"][0]["mimeType"],
+            "application/json"
+        );
+        assert_eq!(
+            responses[2]["result"]["contents"][0]["uri"],
+            "lightning://capabilities"
+        );
+        let text = responses[2]["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(text).unwrap(), capabilities());
+        assert_eq!(responses[3]["error"]["code"], -32002);
+        assert_eq!(responses[4]["error"]["code"], -32602);
+        assert_eq!(
+            responses[5]["result"]["content"][0]["text"],
+            capabilities().to_string()
+        );
+        let dom_ok = json!({"count":1,"matches":[],"truncated":false}).to_string();
+        assert_eq!(responses[6]["result"]["content"][0]["text"], dom_ok);
+        assert_eq!(responses[7]["result"]["content"][0]["text"], dom_ok);
+        for index in 8..=11 {
+            assert_eq!(
+                responses[index]["error"]["code"], -32602,
+                "response {index}"
+            );
+        }
     }
 
     #[test]

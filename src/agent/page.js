@@ -17,6 +17,48 @@
   const items = () => [...document.querySelectorAll('a[href],button,input,textarea,select,[role=button],[role=link],[contenteditable=true],[tabindex]')]
     .filter(e => !privateInput(e) && visible(e));
   const stamp = e => [role(e), label(e), e.getAttribute('href'),e.getAttribute('type')].join('\n');
+  if (action === 'dom') {
+    const raw = typeof args.selector === 'string' ? args.selector : '';
+    const selector = raw.trim();
+    if (!selector || raw.length > 256) return {error:'Invalid selector'};
+    let all;
+    try { all = document.querySelectorAll(selector); }
+    catch { return {error:'Invalid selector'}; }
+    const limit = args.limit === undefined ? 20 : args.limit;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) return {error:'Invalid limit'};
+    const total = all.length;
+    const count = Math.min(total, 5000);
+    const take = Math.min(limit, count);
+    const round = v => Number.isFinite(v) ? Math.round(v) : 0;
+    const attr = (e, name, max) => {
+      const v = e.getAttribute(name);
+      return v === null ? undefined : v.slice(0, max);
+    };
+    const matches = [];
+    for (let i = 0; i < take; i++) {
+      const e = all[i];
+      const style = getComputedStyle(e);
+      const b = e.getBoundingClientRect();
+      const attrs = {};
+      for (const [name, max] of [['href',512],['title',256],['aria-label',256],['role',64],['type',64],['name',256],['alt',256],['placeholder',256]]) {
+        const v = attr(e, name, max);
+        if (v !== undefined) attrs[name] = v;
+      }
+      matches.push({
+        tag: (e.localName || '').toLowerCase().slice(0, 64),
+        id: (typeof e.id === 'string' ? e.id : '').slice(0, 128),
+        classes: [...(e.classList || [])].slice(0, 16).map(c => c.slice(0, 64)),
+        attrs,
+        visible: !!visible(e),
+        display: (style.display || '').slice(0, 32),
+        visibility: (style.visibility || '').slice(0, 32),
+        opacity: (style.opacity || '').slice(0, 16),
+        text: (e.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 160),
+        rect: {x: round(b.x), y: round(b.y), width: round(b.width), height: round(b.height)}
+      });
+    }
+    return {count, matches, truncated: total > limit};
+  }
   if(action==='inspect'){
     const all=items(), refs=new Map();
     const elements=all.slice(0,200).map((e,i)=>{

@@ -134,6 +134,80 @@ fn confirm(session: &str, origin: &str, action: &str, label: &str) -> bool {
     }
 }
 
+fn truncate_json(value: &mut Value, max: usize) {
+    if let Some(text) = value.as_str()
+        && text.chars().count() > max
+    {
+        *value = json!(text.chars().take(max).collect::<String>());
+    }
+}
+
+// page.js already bounds every field. Re-apply the same limits here so a
+// malformed renderer reply can never exceed the documented DOM result shape.
+fn bound_dom(result: &mut Value, limit: usize) -> Result<()> {
+    let object = result.as_object_mut().context("Invalid DOM result")?;
+    let mut matches = match object.get_mut("matches").map(Value::take) {
+        Some(Value::Array(matches)) => matches,
+        _ => anyhow::bail!("Invalid DOM result"),
+    };
+    matches.truncate(limit);
+    let count = object
+        .get("count")
+        .and_then(Value::as_u64)
+        .unwrap_or(matches.len() as u64)
+        .min(5000);
+    let truncated = object
+        .get("truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || count > matches.len() as u64;
+    for item in matches.iter_mut() {
+        let Some(item) = item.as_object_mut() else {
+            continue;
+        };
+        for (key, max) in [
+            ("tag", 64),
+            ("id", 128),
+            ("text", 160),
+            ("display", 32),
+            ("visibility", 32),
+            ("opacity", 16),
+        ] {
+            if let Some(value) = item.get_mut(key) {
+                truncate_json(value, max);
+            }
+        }
+        if let Some(classes) = item.get_mut("classes").and_then(Value::as_array_mut) {
+            classes.truncate(16);
+            for class in classes {
+                truncate_json(class, 64);
+            }
+        }
+        if let Some(attrs) = item.get_mut("attrs").and_then(Value::as_object_mut) {
+            attrs.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "href"
+                        | "title"
+                        | "aria-label"
+                        | "role"
+                        | "type"
+                        | "name"
+                        | "alt"
+                        | "placeholder"
+                )
+            });
+            for (key, value) in attrs.iter_mut() {
+                truncate_json(value, if key == "href" { 512 } else { 256 });
+            }
+        }
+    }
+    object.insert("matches".into(), Value::Array(matches));
+    object.insert("count".into(), json!(count));
+    object.insert("truncated".into(), json!(truncated));
+    Ok(())
+}
+
 struct Tab {
     access: Policy,
     id: u64,
@@ -383,6 +457,13 @@ impl Host<'_> {
                 args["start"] = json!(self.next_ref);
                 self.next_ref += 200;
                 tab.eval(&args)
+            }
+            "dom" => {
+                let limit = request["limit"].as_u64().unwrap_or(20) as usize;
+                ensure!((1..=50).contains(&limit), "Invalid limit");
+                let mut result = tab.eval(&args)?;
+                bound_dom(&mut result, limit)?;
+                Ok(result)
             }
             "screenshot" => {
                 ensure!(self.scope.capture, "Screenshots disabled");

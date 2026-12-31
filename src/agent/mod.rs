@@ -200,6 +200,28 @@ pub fn status(root: &Path) -> Value {
     })
 }
 
+fn dispatch(root: &Path, session: &str, dir: &Path, request: Value) -> Result<Value> {
+    // Static metadata never needs an enabled policy, a worker or a session dir.
+    if request["action"] == "capabilities" {
+        return Ok(protocol::capabilities());
+    }
+    if request["action"] == "stop" {
+        stop(root, session)?;
+        for _ in 0..60 {
+            if !running(dir) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        return Ok(json!({"stopped":!running(dir)}));
+    }
+    ensure!(
+        policy(root)?.enabled,
+        "Agent disabled. Enable CLI/MCP in Lightning settings."
+    );
+    pipe::call(dir, session, request)
+}
+
 pub fn entry() -> Option<Result<()>> {
     let mut args = std::env::args_os().skip(1);
     let mode = args.next()?;
@@ -239,23 +261,7 @@ pub fn entry() -> Option<Result<()>> {
             ("default", &args[..])
         };
         let dir = folder(&root, session)?;
-        protocol::run(commands, |request| {
-            if request["action"] == "stop" {
-                stop(&root, session)?;
-                for _ in 0..60 {
-                    if !running(&dir) {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-                return Ok(json!({"stopped":!running(&dir)}));
-            }
-            ensure!(
-                policy(&root)?.enabled,
-                "Agent disabled. Enable CLI/MCP in Lightning settings."
-            );
-            pipe::call(&dir, session, request)
-        })
+        protocol::run(commands, |request| dispatch(&root, session, &dir, request))
     })())
 }
 
@@ -332,6 +338,20 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn capabilities_bypass_policy_and_never_spawn_a_worker() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert!(!policy(root).unwrap().enabled);
+        let dir = folder(root, "work").unwrap();
+        let info = dispatch(root, "work", &dir, json!({"action":"capabilities"})).unwrap();
+        assert_eq!(info["product"], "Axiom Lightning");
+        assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(info["access"]["modes"], json!(["read", "confirm", "auto"]));
+        assert!(!dir.exists());
+        assert!(!root.join("agents").exists());
     }
 
     #[test]
