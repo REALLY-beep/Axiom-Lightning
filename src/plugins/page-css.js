@@ -67,6 +67,9 @@
   for (const name of ['yt-navigate-finish', 'popstate', 'hashchange', 'pageshow']) {
     window.addEventListener(name, sync, {signal});
   }
+  // Modern Chromium emits this for pushState/replaceState as well as traversals.
+  // WebView2 SourceChanged independently covers runtimes without Navigation API.
+  if (window.navigation) window.navigation.addEventListener('currententrychange', sync, {signal});
   window.addEventListener('pagehide', () => controller.abort(), {signal});
   sync();
   return true;

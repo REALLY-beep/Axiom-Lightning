@@ -29,10 +29,13 @@ param(
     [Alias('Msi')][string]$Exe,
     [Parameter(Mandatory, ParameterSetName = 'Sign')]
     [Parameter(Mandatory, ParameterSetName = 'Test')]
-    [ValidatePattern('\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z')]
+    # Full SemVer release version (for example 0.3.0-beta.1). MSI ProductVersion
+    # uses the numeric core while the signature covers this full string.
+    [ValidatePattern('\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?\z')]
     [string]$Version
 )
 $ErrorActionPreference = 'Stop'
+$productVersion = ($Version -split '-', 2)[0]
 if (!$IsWindows) { throw 'Windows is required.' }
 if (!$TestOnly) {
     $KeyPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($KeyPath)
@@ -90,7 +93,8 @@ try {
                 $props = @{}
                 while ($row = $view.Fetch()) { $props[$row.StringData(1)] = $row.StringData(2) }
                 $null = $view.Close()
-                if ($props.ProductName -cne 'Axiom Lightning' -or $props.ProductVersion -cne $Version -or
+                if ($props.ProductName -cne 'Axiom Lightning' -or $props.ProductVersion -cne $productVersion -or
+                    $props.FullVersion -cne $Version -or
                     $props.UpgradeCode -ne '{52C0F4B2-ADCE-43EF-98FE-C90BE69F0194}' -or
                     $summary.Property(7) -notlike 'x64;*') {
                     throw 'Unexpected MSI product, platform, channel or version.'

@@ -7,7 +7,10 @@ use crate::{
 use serde::Deserialize;
 use url::Url;
 
-pub const MAX_MESSAGE: usize = 64 * 1024;
+// Shell messages are JSON over IPC. A 64 KiB plugin manifest becomes larger
+// than 64 KiB on the wire once quotes, backslashes and newlines in CSS are
+// escaped (up to ~6x for control characters), so leave room for encoding.
+pub const MAX_MESSAGE: usize = 512 * 1024;
 
 /// Logical coordinates relative to the site. A menu may start above the page.
 #[derive(Clone, Copy, Deserialize, PartialEq, Debug)]
@@ -195,6 +198,36 @@ mod tests {
             "а".repeat(MAX_MESSAGE / 2)
         );
         assert!(parse(&padded).is_none());
+    }
+
+    #[test]
+    fn api_02_manifest_fits_in_an_ipc_message() {
+        // Escaped CSS quotes roughly double the manifest size, and the outer
+        // JSON layer escapes them again. A <= 64 KiB API 0.2 manifest must
+        // still fit into one shell message.
+        let css = "\"".repeat(30_000);
+        let manifest = format!(
+            r#"{{"api_version":"0.2","id":"big","name":"Big","version":"1.0.0","permissions":["page.css"],"page":{{"css":[{{"domains":["example.org"],"css":"{}"}}]}}}}"#,
+            css.replace('"', "\\\"")
+        );
+        let decoded: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        assert!(manifest.len() > 32 * 1024 && manifest.len() <= 64 * 1024);
+        assert_eq!(
+            decoded["page"]["css"][0]["css"].as_str().unwrap().len(),
+            30_000
+        );
+        let raw = serde_json::json!({
+            "cmd": "plugin",
+            "request": {"action": "install", "manifest": manifest}
+        })
+        .to_string();
+        assert!(raw.len() > 64 * 1024);
+        assert!(matches!(parse(&raw), Some(Command::Plugin { .. })));
+        let too_big = format!(
+            r#"{{"cmd":"plugin","request":{{"action":"install","manifest":"{}"}}}}"#,
+            "a".repeat(MAX_MESSAGE)
+        );
+        assert!(parse(&too_big).is_none());
     }
 
     #[test]

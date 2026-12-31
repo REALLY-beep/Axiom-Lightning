@@ -17,6 +17,7 @@ const coreUi = (() => {
   const profileTitle = name => name === 'Default' ? 'Основной' : name;
   const allowed = ['bookmarks','downloads','profiles','history','tools'];
   const tools = new Map();
+  const pendingTools = new Set();
   let model = null;
   function open(name) {
     if (!model || !allowed.includes(name)) return;
@@ -146,22 +147,61 @@ const coreUi = (() => {
     checkbox.type = 'checkbox';
     checkbox.id = 'toolToggle-' + id;
     checkbox.ariaLabel = label;
-    checkbox.onchange = () => command('tool_toggle', id);
+    checkbox.onchange = () => requestToolToggle(id);
     setting.append(pluginIcon(id), copy, checkbox);
     $('#toolOptions').append(setting);
-    const b = button('tool-' + id, label, () => invoke('tool', id));
+
+    // The menu is a second view of the same persisted setting, not another
+    // permission or action. Disabled tools remain discoverable and can be
+    // enabled here without opening a remote service or executing the tool.
+    // DNS takes effect on restart and remains a settings-only option.
+    if (id === 'dns') {
+      tools.set(id, {checkbox});
+      continue;
+    }
+    const row = element('div');
+    row.className = 'toolMenuRow';
+    row.title = description;
+    const b = button('tool-' + id, label, () => {
+      if (model && !model.incognito && model.tools.includes(id) &&
+          !pendingTools.has(id) && !b.disabled) invoke('tool', id);
+    });
+    b.className = 'toolMenuAction';
     b.prepend(pluginIcon(id));
-    $('#toolRows').append(b);
-    tools.set(id, {checkbox, b});
+    row.append(b);
+    const switchLabel = element('label'), menuToggle = element('input');
+    switchLabel.className = 'toolMenuSwitch';
+    menuToggle.type = 'checkbox';
+    menuToggle.id = 'toolMenuToggle-' + id;
+    menuToggle.ariaLabel = 'Включить инструмент «' + label + '»';
+    menuToggle.onchange = () => requestToolToggle(id);
+    switchLabel.append(menuToggle);
+    row.append(switchLabel);
+    $('#toolRows').append(row);
+    tools.set(id, {checkbox, menuToggle, switchLabel, b, row, label});
+  }
+  function requestToolToggle(id) {
+    if (!model || model.incognito || !tools.has(id) || pendingTools.has(id)) return;
+    pendingTools.add(id);
+    renderTools();
+    syncPage();
+    command('tool_toggle', id);
   }
   function renderTools() {
-    let visible = 0;
-    for (const [id, {checkbox, b}] of tools) {
-      checkbox.checked = model.tools.includes(id);
-      b.hidden = !checkbox.checked || id === 'dns';
-      if (!b.hidden) visible++;
+    for (const [id, {checkbox, menuToggle, switchLabel, row, label}] of tools) {
+      const enabled = model.tools.includes(id) && !model.incognito;
+      const waiting = pendingTools.has(id);
+      checkbox.checked = enabled;
+      checkbox.disabled = model.incognito || waiting;
+      if (menuToggle) {
+        menuToggle.checked = enabled;
+        menuToggle.disabled = checkbox.disabled;
+        row.dataset.enabled = String(enabled);
+        switchLabel.title = waiting ? 'Сохраняем настройку…' :
+          (enabled ? 'Отключить «' : 'Включить «') + label + '»';
+      }
     }
-    $('#toolsButton').hidden = !visible || model.incognito;
+    $('#toolsButton').hidden = model.incognito;
   }
   function syncPage() {
     if (!model) return;
@@ -173,11 +213,20 @@ const coreUi = (() => {
     star.title = (saved ? 'Удалить закладку' : 'Добавить закладку') + ' (Ctrl+D)';
     star.ariaLabel = saved ? 'Удалить закладку' : 'Добавить закладку';
     star.setAttribute('aria-pressed', saved);
-    for (const [id, {b}] of tools) b.disabled = !url && !['gemini','lens'].includes(id);
+    for (const [id, {b}] of tools) if (b) {
+      b.disabled = model.incognito || pendingTools.has(id) || !model.tools.includes(id) ||
+        (!url && !['gemini','lens'].includes(id));
+      b.title = !model.tools.includes(id) ? 'Сначала включите инструмент переключателем' :
+        (!url && !['gemini','lens'].includes(id)) ? 'Откройте сайт' : b.ariaLabel;
+    }
   }
   function update(next) {
     const past = model;
     model = next;
+    // Core status acknowledges a toggle (also when persistence fails and the
+    // previous value is re-sent). Keep native status the source of truth.
+    const waiting = pendingTools.size > 0;
+    pendingTools.clear();
     const changed = key => !past || JSON.stringify(past[key]) !== JSON.stringify(next[key]);
     if (changed('incognito')) {
       const privateMode = model.incognito;
@@ -192,7 +241,7 @@ const coreUi = (() => {
     if (changed('profiles') || changed('profile') || changed('incognito')) renderProfiles();
     if ($('#historyPanel').open && changed('history')) renderHistory();
     if (changed('downloads')) renderDownloads();
-    if (changed('tools') || changed('incognito')) renderTools();
+    if (waiting || changed('tools') || changed('incognito')) renderTools();
     syncPage();
     layout();
   }
@@ -302,8 +351,9 @@ const aiTabs = (() => {
     close.id = 'aiClose-' + key;
     close.title = close.ariaLabel = 'Закрыть вкладку ИИ «' + title + '»';
     close.append(icon('x'));
+    show.disabled = close.disabled = !!session.busy;
     function dispatch(action) {
-      if (!permitted || !panel.open || !sessions.includes(session)) return;
+      if (!permitted || !panel.open || !sessions.includes(session) || session.busy) return;
       if (action === 'show') panel.close();
       send('ai_tab', {session:session.name, token:session.token, tab:tab.id, action});
     }
@@ -327,7 +377,13 @@ const aiTabs = (() => {
     };
     heading.append(title, stop);
     section.append(heading, ...session.tabs.map(tab => tabRow(session, tab, index)));
-    if (session.busy) section.append(element('p', 'Агент занят. Обновляем список…'));
+    if (session.awaitingOrigin) {
+      const pending = element('p', 'Агент ждёт разрешения открыть ' + session.awaitingOrigin +
+        '. Ответьте в отдельном диалоге Windows.');
+      pending.className = 'aiPending';
+      pending.setAttribute('role', 'status');
+      section.append(pending);
+    } else if (session.busy) section.append(element('p', 'Агент занят. Обновляем список…'));
     else if (!session.tabs.length) section.append(element('p', 'Нет открытых вкладок'));
     return section;
   }
@@ -343,7 +399,7 @@ const aiTabs = (() => {
     const scroll = list.scrollTop;
     if (!sessions.length) {
       list.replaceChildren(element('p', enabled ?
-        'Когда агент откроет страницу, здесь появится его сеанс.' :
+        'Нет открытых сеансов Lightning. Подключите MCP/CLI к этому профилю в настройках ИИ, затем вызовите open и подтвердите сайт. Другие браузеры и capabilities не создают здесь вкладок.' :
         'Доступ агентам выключен. Разрешить его можно в настройках ИИ.'));
     } else {
       list.replaceChildren(...sessions.map(group));
@@ -356,8 +412,9 @@ const aiTabs = (() => {
     if (!permitted) return;
     const next = message.enabled ? message.sessions.map(s => {
       if (!s.busy) return s;
-      const last = sessions.find(item => item.name === s.name);
-      return last ? {...last, busy:true} : s;
+      const last = sessions.find(item => item.name === s.name &&
+        (!s.token || item.token === s.token));
+      return last ? {...last, ...s, tabs:last.tabs, awaitingOrigin:s.awaitingOrigin, busy:true} : s;
     }) : [];
     if (enabled === message.enabled && JSON.stringify(sessions) === JSON.stringify(next)) return;
     const previous = sessions;

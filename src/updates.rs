@@ -151,6 +151,7 @@ pub fn parse_tag(tag: &str) -> Option<(&str, Version)> {
     Some((version, parsed))
 }
 
+#[cfg(test)]
 pub fn normalize_tag(tag: &str) -> Option<&str> {
     parse_tag(tag).map(|(version, _)| version)
 }
@@ -168,18 +169,13 @@ fn number(tag: &str) -> &str {
     tag.strip_prefix('v').unwrap_or(tag)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UpdateChannel {
     Stable,
+    // До 1.0.0 предварительные сборки доступны по умолчанию.
+    #[default]
     Beta,
-}
-
-impl Default for UpdateChannel {
-    fn default() -> Self {
-        // До 1.0.0 предварительные сборки доступны по умолчанию.
-        Self::Beta
-    }
 }
 
 impl UpdateChannel {
@@ -474,6 +470,9 @@ pub struct Updater {
     status: &'static str,
     error: Option<&'static str>,
     busy: bool,
+    // A channel switch invalidates every result of the current worker,
+    // even when its version tag is also valid in the new channel.
+    discard_job: bool,
     enabled: bool,
     resume: bool,
     root: std::path::PathBuf,
@@ -532,6 +531,7 @@ impl Updater {
             status,
             error: None,
             busy: false,
+            discard_job: false,
             enabled,
             resume,
             root: profile.root.clone(),
@@ -563,6 +563,7 @@ impl Updater {
             return false;
         }
         self.prefs.channel = channel;
+        self.discard_job = self.busy;
         self.prefs.offered_tag = None;
         self.package = None;
         self.resume = false;
@@ -642,6 +643,17 @@ impl Updater {
         self.status = "Обновление не установлено. Закройте другие профили и проверьте доступ к папке браузера.";
     }
     pub fn finish(&mut self, result: Outcome) {
+        if self.discard_job {
+            // Available is an intermediate message; the worker may still
+            // write its cache before Ready/Error. Keep busy until that final
+            // message, and clear stale data again once it arrives.
+            let pending = matches!(result, Outcome::Available(_));
+            self.reset_stale();
+            self.error = None;
+            self.busy = pending;
+            self.discard_job = pending;
+            return;
+        }
         self.busy = matches!(result, Outcome::Available(_));
         self.error = None;
         match result {
@@ -714,6 +726,7 @@ mod tests {
             status: "Проверено.",
             error: None,
             busy: false,
+            discard_job: false,
             enabled: true,
             resume: false,
             root: root.to_owned(),
@@ -860,21 +873,15 @@ mod tests {
             parse_version("0.3.0-beta.1").cmp(&parse_version("0.3.0-beta.1")),
             Ordering::Equal
         );
-        for good in [
-            "0.2.3-beta.1",
-            "0.3.0-beta.1",
-            "0.3.0-beta.2",
-            "0.3.0-rc.1",
-            "0.3.0",
-            "1.0.0",
-        ] {
+        for good in ["0.3.0-beta.2", "0.3.0-rc.1", "0.3.0", "0.3.1", "1.0.0"] {
             assert!(newer(good), "{good}");
         }
         for bad in [
             CURRENT,
+            "0.3.0-beta.1",
+            "0.3.0-alpha.1",
+            "0.2.2",
             "0.2.1",
-            "0.2.2-alpha",
-            "0.2.2-rc.1",
             "0.3",
             "0.3.0-01",
             "0.3.0+meta",
@@ -896,22 +903,23 @@ mod tests {
         for bad in ["", "Stable", "BETA", "nightly", " stable", "beta "] {
             assert!(UpdateChannel::parse(bad).is_none(), "{bad}");
         }
-        assert!(offer_allowed("v0.3.0-beta.1", UpdateChannel::Beta));
-        assert!(offer_allowed("0.3.0-beta.1", UpdateChannel::Beta));
-        assert!(!offer_allowed("v0.3.0-beta.1", UpdateChannel::Stable));
+        assert!(offer_allowed("v0.3.0-beta.2", UpdateChannel::Beta));
+        assert!(offer_allowed("0.3.0-beta.2", UpdateChannel::Beta));
+        assert!(!offer_allowed("v0.3.0-beta.2", UpdateChannel::Stable));
+        assert!(!offer_allowed(CURRENT, UpdateChannel::Beta));
+        assert!(!offer_allowed(CURRENT, UpdateChannel::Stable));
         assert!(offer_allowed("v0.3.0", UpdateChannel::Stable));
         assert!(offer_allowed("v0.3.0", UpdateChannel::Beta));
-        assert!(!offer_allowed(CURRENT, UpdateChannel::Beta));
         assert!(!offer_allowed("v0.2.1", UpdateChannel::Beta));
         assert!(!offer_allowed("v9.9.9/../../evil", UpdateChannel::Beta));
     }
 
     #[test]
     fn release_list_selects_by_channel_and_version() {
-        let beta1 = release("v0.3.0-beta.1", true, exe_assets());
-        let beta2 = release("v0.3.0-beta.2", true, exe_assets());
-        let rc1 = release("v0.3.0-rc.1", true, exe_assets());
-        let stable = release("v0.3.0", false, exe_assets());
+        let beta1 = release("v0.4.0-beta.1", true, exe_assets());
+        let beta2 = release("v0.4.0-beta.2", true, exe_assets());
+        let rc1 = release("v0.4.0-rc.1", true, exe_assets());
+        let stable = release("v0.4.0", false, exe_assets());
 
         assert!(matches!(
             inspect_list(&[], false, UpdateChannel::Beta),
@@ -926,22 +934,22 @@ mod tests {
         let list = [beta2.clone(), stable.clone(), beta1.clone(), rc1.clone()];
         assert_eq!(
             available(&inspect_list(&list, false, UpdateChannel::Beta)),
-            Some("v0.3.0")
+            Some("v0.4.0")
         );
         let list = [rc1.clone(), beta1.clone(), beta2.clone()];
         assert_eq!(
             available(&inspect_list(&list, false, UpdateChannel::Beta)),
-            Some("v0.3.0-rc.1")
+            Some("v0.4.0-rc.1")
         );
         // Numeric identifiers compare numerically: beta.10 > beta.2 > beta.1.
         let list = [
-            release("v0.3.0-beta.1", true, exe_assets()),
-            release("v0.3.0-beta.10", true, exe_assets()),
-            release("v0.3.0-beta.2", true, exe_assets()),
+            release("v0.4.0-beta.1", true, exe_assets()),
+            release("v0.4.0-beta.10", true, exe_assets()),
+            release("v0.4.0-beta.2", true, exe_assets()),
         ];
         assert_eq!(
             available(&inspect_list(&list, false, UpdateChannel::Beta)),
-            Some("v0.3.0-beta.10")
+            Some("v0.4.0-beta.10")
         );
 
         // Stable ignores prerelease flags and prerelease version tags alike.
@@ -956,7 +964,7 @@ mod tests {
         ));
         let flagged = release("v0.4.0", true, exe_assets());
         assert!(matches!(
-            inspect_list(&[flagged.clone()], false, UpdateChannel::Stable),
+            inspect_list(std::slice::from_ref(&flagged), false, UpdateChannel::Stable),
             Outcome::Current
         ));
         assert_eq!(
@@ -965,16 +973,16 @@ mod tests {
                 false,
                 UpdateChannel::Stable
             )),
-            Some("v0.3.0")
+            Some("v0.4.0")
         );
-        let patch = release("v0.2.3", false, exe_assets());
+        let patch = release("v0.3.1", false, exe_assets());
         assert_eq!(
             available(&inspect_list(
                 &[beta2.clone(), patch.clone()],
                 false,
                 UpdateChannel::Stable
             )),
-            Some("v0.2.3")
+            Some("v0.3.1")
         );
         assert_eq!(
             available(&inspect_list(
@@ -982,13 +990,13 @@ mod tests {
                 false,
                 UpdateChannel::Beta
             )),
-            Some("v0.3.0-beta.2")
+            Some("v0.4.0-beta.2")
         );
         // Tags without a leading v are valid, and the original tag is returned.
-        let plain = release("0.3.0-rc.2", true, exe_assets());
+        let plain = release("0.4.0-rc.2", true, exe_assets());
         assert_eq!(
             available(&inspect_list(&[plain], false, UpdateChannel::Beta)),
-            Some("0.3.0-rc.2")
+            Some("0.4.0-rc.2")
         );
     }
 
@@ -1119,10 +1127,10 @@ mod tests {
             (EXE.to_string(), SIG.to_string())
         );
 
-        let msi = [release("v0.3.0-beta.1", true, msi_assets("0.3.0-beta.1"))];
+        let msi = [release("v0.4.0-beta.1", true, msi_assets("0.4.0-beta.1"))];
         assert_eq!(
             available(&inspect_list(&msi, true, UpdateChannel::Beta)),
-            Some("v0.3.0-beta.1")
+            Some("v0.4.0-beta.1")
         );
         assert!(matches!(
             inspect_list(&msi, true, UpdateChannel::Stable),
@@ -1134,19 +1142,19 @@ mod tests {
         ));
 
         let wrong_sig = vec![
-            uploaded("Axiom-Lightning-Setup-0.3.0-beta.1-x64.msi", 20000),
+            uploaded("Axiom-Lightning-Setup-0.4.0-beta.1-x64.msi", 20000),
             uploaded(SIG, 64),
         ];
-        let bad = [release("v0.3.0-beta.1", true, wrong_sig)];
+        let bad = [release("v0.4.0-beta.1", true, wrong_sig)];
         assert!(matches!(
             inspect_list(&bad, true, UpdateChannel::Beta),
             Outcome::Current
         ));
 
-        let exe = [release("v0.3.0-beta.1", true, exe_assets())];
+        let exe = [release("v0.4.0-beta.1", true, exe_assets())];
         assert_eq!(
             available(&inspect_list(&exe, false, UpdateChannel::Beta)),
-            Some("v0.3.0-beta.1")
+            Some("v0.4.0-beta.1")
         );
 
         for (exe_size, sig_size, ok) in [
@@ -1295,17 +1303,19 @@ mod tests {
     #[test]
     fn channel_switch_resets_stale_offer_cache_and_package() {
         let dir = tempfile::tempdir().unwrap();
-        let mut prefs = Preferences::default();
-        prefs.offered_tag = Some("v0.3.0-beta.1".into());
+        let prefs = Preferences {
+            offered_tag: Some("v0.3.0-beta.2".into()),
+            ..Default::default()
+        };
         let mut updater = test_updater(dir.path(), prefs);
-        updater.package = Some(dummy_package("0.3.0-beta.1"));
+        updater.package = Some(dummy_package("0.3.0-beta.2"));
         updater.resume = true;
         updater.error = Some("download");
         std::fs::write(dir.path().join("pending-update.bin"), [1, 2, 3]).unwrap();
 
         let state = updater.state();
         assert_eq!(state["channel"], "beta");
-        assert_eq!(state["version"], "0.3.0-beta.1");
+        assert_eq!(state["version"], "0.3.0-beta.2");
         assert_eq!(state["ready"], json!(true));
         assert_eq!(state["current"], CURRENT);
 
@@ -1333,8 +1343,10 @@ mod tests {
     #[test]
     fn late_results_from_old_channel_are_discarded() {
         let dir = tempfile::tempdir().unwrap();
-        let mut prefs = Preferences::default();
-        prefs.channel = UpdateChannel::Stable;
+        let prefs = Preferences {
+            channel: UpdateChannel::Stable,
+            ..Default::default()
+        };
         let mut updater = test_updater(dir.path(), prefs);
         updater.busy = true;
         updater.finish(Outcome::Available("v0.9.0-beta.1".into()));
@@ -1362,13 +1374,56 @@ mod tests {
     }
 
     #[test]
+    fn switching_channels_mid_check_discards_old_job_even_for_stable_looking_tag() {
+        let dir = tempfile::tempdir().unwrap();
+        let flagged = release("v0.9.0", true, exe_assets());
+        assert!(matches!(
+            inspect_list(std::slice::from_ref(&flagged), false, UpdateChannel::Stable),
+            Outcome::Current
+        ));
+        let mut updater = test_updater(dir.path(), Preferences::default());
+        let job = updater.begin(false).unwrap();
+        assert_eq!(job.channel, UpdateChannel::Beta);
+        assert!(updater.set_channel(UpdateChannel::Stable));
+        updater.finish(inspect_list(&[flagged], false, job.channel));
+        assert!(updater.prefs.offered_tag.is_none());
+        assert!(
+            updater.busy,
+            "wait for terminal result before allowing a new check"
+        );
+        std::fs::write(dir.path().join("pending-update.bin"), [1, 2, 3]).unwrap();
+        updater.finish(Outcome::Ready(dummy_package("0.9.0")));
+        assert!(updater.prefs.offered_tag.is_none());
+        assert!(updater.package.is_none());
+        assert!(!updater.busy);
+        assert!(!dir.path().join("pending-update.bin").exists());
+
+        let job = updater.begin(false).unwrap();
+        assert_eq!(job.channel, UpdateChannel::Stable);
+        assert!(updater.set_channel(UpdateChannel::Beta));
+        updater.finish(Outcome::Error("Ошибка предыдущего канала."));
+        assert!(updater.error.is_none());
+        assert!(!updater.busy);
+        assert!(updater.prefs.offered_tag.is_none());
+
+        let job = updater.begin(false).unwrap();
+        assert_eq!(job.channel, UpdateChannel::Beta);
+        updater.finish(Outcome::Available("v0.9.1-beta.1".into()));
+        updater.finish(Outcome::Ready(dummy_package("0.9.1-beta.1")));
+        assert!(updater.package.is_some());
+        assert!(!updater.busy);
+    }
+
+    #[test]
     fn manual_check_is_immediate_and_resets_previous_offer() {
         let dir = tempfile::tempdir().unwrap();
-        let mut prefs = Preferences::default();
-        prefs.last_check = now().saturating_sub(10);
-        prefs.offered_tag = Some("v0.3.0-beta.1".into());
+        let prefs = Preferences {
+            last_check: now().saturating_sub(10),
+            offered_tag: Some("v0.3.0-beta.2".into()),
+            ..Default::default()
+        };
         let mut updater = test_updater(dir.path(), prefs);
-        updater.package = Some(dummy_package("0.3.0-beta.1"));
+        updater.package = Some(dummy_package("0.3.0-beta.2"));
         updater.resume = true;
         updater.error = Some("download");
         updater.status = "Ошибка";
@@ -1378,7 +1433,7 @@ mod tests {
             .begin(false)
             .expect("manual check must not be throttled");
         assert!(job.retry.is_none());
-        assert_eq!(job.previous.as_deref(), Some("v0.3.0-beta.1"));
+        assert_eq!(job.previous.as_deref(), Some("v0.3.0-beta.2"));
         assert_eq!(job.channel, UpdateChannel::Beta);
         assert!(updater.prefs.last_check >= before);
         assert!(updater.prefs.offered_tag.is_none());
@@ -1395,22 +1450,26 @@ mod tests {
     #[test]
     fn retry_uses_offered_tag_and_respects_channel() {
         let dir = tempfile::tempdir().unwrap();
-        let mut prefs = Preferences::default();
-        prefs.offered_tag = Some("v0.3.0-beta.1".into());
+        let prefs = Preferences {
+            offered_tag: Some("v0.3.0-beta.2".into()),
+            ..Default::default()
+        };
         let mut updater = test_updater(dir.path(), prefs);
         updater.resume = true;
         updater.error = Some("download");
         let job = updater.begin(true).expect("retry allowed on beta");
-        assert_eq!(job.retry.as_deref(), Some("v0.3.0-beta.1"));
+        assert_eq!(job.retry.as_deref(), Some("v0.3.0-beta.2"));
         assert!(job.previous.is_none());
         assert_eq!(job.channel, UpdateChannel::Beta);
         assert!(updater.prefs.offered_tag.is_some());
         assert!(updater.error.is_none());
         assert!(updater.busy);
 
-        let mut prefs = Preferences::default();
-        prefs.channel = UpdateChannel::Stable;
-        prefs.offered_tag = Some("v0.3.0-beta.1".into());
+        let prefs = Preferences {
+            channel: UpdateChannel::Stable,
+            offered_tag: Some("v0.3.0-beta.2".into()),
+            ..Default::default()
+        };
         let mut updater = test_updater(dir.path(), prefs);
         std::fs::write(dir.path().join("pending-update.bin"), [1, 2, 3]).unwrap();
         assert!(updater.begin(true).is_none());
@@ -1432,10 +1491,10 @@ mod tests {
 
         let mut updater = test_updater(dir.path(), Preferences::default());
         updater.busy = true;
-        updater.finish(Outcome::Available("v0.3.0-beta.1".into()));
+        updater.finish(Outcome::Available("v0.3.0-beta.2".into()));
         updater.finish(Outcome::Error("Не удалось скачать обновление."));
         assert_eq!(updater.error, Some("download"));
-        assert_eq!(updater.prefs.offered_tag.as_deref(), Some("v0.3.0-beta.1"));
+        assert_eq!(updater.prefs.offered_tag.as_deref(), Some("v0.3.0-beta.2"));
         assert!(!updater.busy);
 
         updater.finish(Outcome::Current);

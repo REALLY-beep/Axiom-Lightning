@@ -1,11 +1,28 @@
 #requires -Version 7.2
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Destination)
+param(
+    [Parameter(Mandatory)][string]$Destination,
+    # Official builds derive a unique ProductCode from the UpgradeCode and full
+    # release version. QA may pass a disposable code in an isolated fixture.
+    [ValidatePattern('^\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}$')]
+    [string]$ProductCode
+)
 
 $ErrorActionPreference = 'Stop'
 if (![IO.Path]::IsPathFullyQualified($Destination)) { throw '-Destination must be an absolute path' }
 $destinationPath = (Get-Item -LiteralPath $Destination).FullName
-$version = '0.2.2'
+$root = Split-Path -Parent $PSScriptRoot
+$cargo = Get-Content -LiteralPath (Join-Path $root 'Cargo.toml') -TotalCount 8
+$match = @($cargo | Select-String -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)"$')
+if ($match.Count -ne 1) { throw 'Cannot read the release version from Cargo.toml' }
+$version = $match[0].Matches[0].Groups[1].Value
+# Windows Installer compares only numeric major.minor.build fields. The full
+# SemVer (with a pre-release suffix) is kept in filenames, FullVersion and the
+# update signature; ProductVersion gets the numeric core (e.g. 0.3.0).
+if ($version -notmatch '^(?<core>[0-9]+\.[0-9]+\.[0-9]+)(?:-[0-9A-Za-z.-]+)?$') {
+    throw "Unsupported release version: $version"
+}
+$productVersion = $Matches['core']
 $inputZip = Join-Path $destinationPath "Axiom-Lightning-Core-$version-win-x64.zip"
 $outputMsi = Join-Path $destinationPath "Axiom-Lightning-Setup-$version-x64.msi"
 $stage = (New-Item -ItemType Directory -Path "$PSScriptRoot/../target/msi-$([Guid]::NewGuid().ToString('N'))").FullName
@@ -55,6 +72,10 @@ function New-ComponentGuid([string]$relativeDirectory) {
 [IO.Compression.ZipFile]::ExtractToDirectory($inputZip, (Join-Path $stage 'zip'))
 $bundle = Join-Path $stage 'zip/Axiom-Lightning'
 $exe = Get-Item -LiteralPath "$bundle/axiom-lightning.exe"
+if ($exe.VersionInfo.ProductName -cne 'Axiom Lightning' -or
+    $exe.VersionInfo.ProductVersion -notin @($version, "$version.0")) {
+    throw "Release executable version does not match Cargo.toml ($version): $($exe.VersionInfo.ProductVersion)"
+}
 foreach ($required in 'LICENSE', 'README.md', 'THIRD_PARTY.md', 'licenses') {
     if (!(Test-Path -LiteralPath "$bundle/$required")) { throw "Missing release contents: $required" }
 }
@@ -136,11 +157,22 @@ try {
 
 [uint32]$database = 0
 Confirm-Msi ([LightningMsi]::MsiOpenDatabase($msi, [IntPtr]3, [ref]$database)) 'Create MSI database'
-# This MSI uses a major upgrade. Keep UpgradeCode stable, change ProductCode per release.
-$product = '{787D9006-8BA4-4729-B2FB-96734B554FB4}'
+# This MSI uses a major upgrade: UpgradeCode stays stable across releases and
+# each full release version gets its own deterministic ProductCode. A separate
+# code per build is required for a major upgrade even when two pre-releases
+# share the same numeric ProductVersion.
 $upgrade = '{52C0F4B2-ADCE-43EF-98FE-C90BE69F0194}'
+function New-ProductCode([string]$upgradeCode, [string]$release) {
+    $identity = 'AxiomLightning.MSI.ProductCode/' + $upgradeCode.ToUpperInvariant() + '/' + $release
+    $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($identity))
+    $digest[7] = ($digest[7] -band 0x0F) -bor 0x80
+    $digest[8] = ($digest[8] -band 0x3F) -bor 0x80
+    [Guid]::new([byte[]]$digest[0..15]).ToString('B').ToUpperInvariant()
+}
+$product = if ($ProductCode) { $ProductCode } else { New-ProductCode $upgrade $version }
 Add-MsiTable Property 'Property|Value' 's72|l0' 'Property' @(
-    "ProductCode|$product", "UpgradeCode|$upgrade", "ProductVersion|$version", 'ProductLanguage|1049', 'DefaultUIFont|Body',
+    "ProductCode|$product", "UpgradeCode|$upgrade", "ProductVersion|$productVersion", "FullVersion|$version",
+    'ProductLanguage|1049', 'DefaultUIFont|Body',
     'ProductName|Axiom Lightning', 'Manufacturer|Axiom', 'SecureCustomProperties|OLDERFOUND;NEWERFOUND;INSTALLDIR'
 )
 Add-MsiTable Directory 'Directory|Directory_Parent|DefaultDir' 's72|S72|l255' 'Directory' $directories
@@ -171,8 +203,12 @@ Add-MsiTable Shortcut 'Shortcut|Directory_|Name|Component_|Target|Arguments|Desc
     "StartMenu|ProgramMenuFolder|Axiom Lightning|$($componentIds[''])|[#$exeId]||Open Axiom Lightning||||1|INSTALLDIR",
     "Desktop|DesktopFolder|Axiom Lightning|$($componentIds[''])|[#$exeId]||Open Axiom Lightning||||1|INSTALLDIR"
 )
+# Windows Installer cannot order pre-release labels, so builds sharing a numeric
+# ProductVersion (0.3.0-beta.2 -> 0.3.0 or 0.2.2 -> 0.2.2-beta.1) are treated as
+# the same version: the older/equal related product is replaced, while a strictly
+# greater ProductVersion is still rejected by LaunchCondition below.
 Add-MsiTable Upgrade 'UpgradeCode|VersionMin|VersionMax|Language|Attributes|Remove|ActionProperty' 's38|S20|S20|S255|i4|S255|s72' 'UpgradeCode|VersionMin|VersionMax|Language|Attributes' @(
-    "$upgrade||$version||0||OLDERFOUND", "$upgrade|$version|||258||NEWERFOUND"
+    "$upgrade||$productVersion||512||OLDERFOUND", "$upgrade|$productVersion|||2||NEWERFOUND"
 )
 Add-MsiTable LaunchCondition 'Condition|Description' 's255|l255' 'Condition' @(
     'VersionNT64 AND NOT ALLUSERS|Axiom Lightning requires 64-bit Windows and installs per user.',

@@ -156,7 +156,7 @@ pub fn shell(window: &Window, ctx: &mut WebContext, proxy: Proxy) -> Result<WebV
             if security::shell_uri(&request.uri().to_string()) {
                 let message = match ipc::parse(request.body()) {
                     Some(cmd) => Message::Shell(cmd),
-                    None => Message::Notice("Недопустимая команда или сообщение больше 64 КБ"),
+                    None => Message::Notice("Недопустимая команда или слишком большое сообщение"),
                 };
                 let _ = proxy.send_event((win, message));
             }

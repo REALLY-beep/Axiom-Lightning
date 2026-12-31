@@ -10,6 +10,31 @@ pub struct Action {
     pub action: String,
 }
 
+fn pending_site(dir: &Path) -> Option<(String, String)> {
+    let path = dir.join("pending-site.json");
+    if path.metadata().ok()?.len() > 2048 {
+        return None;
+    }
+    let data: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let origin = data["origin"].as_str()?;
+    let token = data["token"].as_str()?;
+    let url = url::Url::parse(origin).ok()?;
+    (origin.len() <= 256
+        && origin.starts_with("https://")
+        && origin == url.origin().ascii_serialization()
+        && crate::security::valid_url(origin)
+        && crate::library::valid_id(token))
+    .then(|| (origin.to_owned(), token.to_owned()))
+}
+
+fn busy_session(dir: &Path, name: &str) -> Value {
+    if let Some((origin, token)) = pending_site(dir) {
+        json!({"name":name,"busy":true,"tabs":[],"awaitingOrigin":origin,"token":token})
+    } else {
+        json!({"name":name,"busy":true,"tabs":[]})
+    }
+}
+
 fn collect(root: &Path, action: Option<Action>) -> Result<Value> {
     let enabled = policy(root)?.enabled;
     if let Some(a) = action {
@@ -40,6 +65,10 @@ fn collect(root: &Path, action: Option<Action>) -> Result<Value> {
             if !running(&dir) || dir.join("stop").exists() {
                 continue;
             }
+            if let Some((origin, token)) = pending_site(&dir) {
+                sessions.push(json!({"name":name,"busy":true,"tabs":[],"awaitingOrigin":origin,"token":token}));
+                continue;
+            }
             if let Ok(mut data) = pipe::existing(&dir, &json!({"panel":"list"}))
                 && data["tabs"].is_array()
             {
@@ -47,7 +76,7 @@ fn collect(root: &Path, action: Option<Action>) -> Result<Value> {
                 sessions.push(data);
             } else if running(&dir) && !dir.join("stop").exists() {
                 // The worker may be inside a long page action. Keep Stop available.
-                sessions.push(json!({"name":name, "busy":true, "tabs":[]}));
+                sessions.push(busy_session(&dir, name));
             }
         }
     }

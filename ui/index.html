@@ -289,11 +289,11 @@
         </section>
         <section id="officialTools" aria-labelledby="toolsHeading" hidden>
           <h3 id="toolsHeading">Инструменты страницы</h3>
-          <p>Включённые действия появятся на панели браузера в меню «Инструменты страницы».</p>
+          <p>Включайте инструменты здесь или переключателями в меню «Инструменты страницы». Действия доступны, когда инструмент включён.</p>
           <div id="toolOptions"></div>
         </section>
         <div class="install" id="localInstall">
-          <div><h3>Локальные плагины</h3><small>Файл JSON до 16 КиБ</small></div>
+          <div><h3>Локальные плагины</h3><small>JSON до 16 КиБ (0.1) / 64 КиБ (0.2)</small></div>
           <button id="install" class="primary" data-icon="plus">Установить из файла</button>
           <input type="file" id="file" accept=".json,application/json" hidden>
         </div>
@@ -322,11 +322,15 @@
           </form>
           <details id="agentConnection">
             <summary>Подключение клиента MCP</summary>
-            <p>Укажите программу и аргументы в настройках клиента MCP. Вместо work можно указать имя своего сеанса.</p>
+            <p>Используйте программу, аргументы и переменную окружения из этого профиля. Без LIGHTNING_PROFILE клиент может подключиться к другому профилю. Вместо work можно указать имя сеанса.</p>
             <dl>
               <dt>Программа</dt><dd><code id="agentExe"></code></dd>
               <dt>Аргументы</dt><dd><code id="agentArgs">agent --session work mcp</code></dd>
+              <dt>LIGHTNING_PROFILE</dt><dd><code id="agentProfile"></code></dd>
             </dl>
+            <p>Готовая конфигурация MCP (скопируйте в настройки своего клиента):</p>
+            <pre id="agentMcpConfig" tabindex="0" aria-label="Конфигурация MCP текущего профиля"></pre>
+            <p>Только вызов open через Lightning создаёт вкладку. Проверка capabilities, внешний браузер или другие инструменты клиента здесь вкладки не отображают. Если сайт ещё не разрешён, подтвердите его в отдельном диалоге Windows.</p>
           </details>
           <h3 id="agentSessionTitle">Сеансы агентов</h3>
           <div id="agentSessions" aria-labelledby="agentSessionTitle"></div>

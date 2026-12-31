@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use url::Url;
 use webview2_com::{
     ContentLoadingEventHandler, DOMContentLoadedEventHandler, ExecuteScriptCompletedHandler,
-    Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler, take_pwstr,
+    Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler, SourceChangedEventHandler,
+    take_pwstr,
 };
 use windows_core::{HSTRING, Interface, PWSTR};
 use wry::{WebView, WebViewExtWindows};
@@ -31,7 +32,7 @@ pub(crate) struct Rule {
 /// Validates and canonicalises the rules of one `page.css` permission.
 /// Domains are folded to lowercase without an optional `*.` prefix; a bare
 /// hostname always covers itself and all of its subdomains.
-pub(super) fn validate(rules: &mut Vec<Rule>) -> Result<(), String> {
+pub(super) fn validate(rules: &mut [Rule]) -> Result<(), String> {
     if !(1..=MAX_RULES).contains(&rules.len()) {
         return Err("Раздел page.css должен содержать от 1 до 16 правил".into());
     }
@@ -388,6 +389,7 @@ pub struct Subscription {
     core: ICoreWebView2_2,
     state: Rc<State>,
     loading: Option<i64>,
+    source_changed: Option<i64>,
     dom: Option<i64>,
     completed: Option<i64>,
 }
@@ -403,6 +405,7 @@ impl Subscription {
             core,
             state: state.clone(),
             loading: None,
+            source_changed: None,
             dom: None,
             completed: None,
         };
@@ -417,6 +420,23 @@ impl Subscription {
                 unsafe { args.IsErrorPage(&mut error_page)? };
                 if !error_page.as_bool() {
                     early_state.style(&core);
+                }
+            }
+            Ok(())
+        }));
+        // Same-document History API transitions do not necessarily emit the
+        // loading events. Refresh the current snapshot on SourceChanged so a
+        // path-scoped sheet cannot persist on the wrong SPA route even when
+        // the page has no site-specific event or modern Navigation API.
+        let history_state = state.clone();
+        let changed = SourceChangedEventHandler::create(Box::new(move |core, args| {
+            if let (Some(core), Some(args)) = (core, args)
+                && history_state.active.get()
+            {
+                let mut new_document = windows_core::BOOL::default();
+                unsafe { args.IsNewDocument(&mut new_document)? };
+                if !new_document.as_bool() {
+                    history_state.style(&core);
                 }
             }
             Ok(())
@@ -461,6 +481,8 @@ impl Subscription {
             let mut token = 0;
             sub.core.add_ContentLoading(&loading, &mut token)?;
             sub.loading = Some(token);
+            sub.core.add_SourceChanged(&changed, &mut token)?;
+            sub.source_changed = Some(token);
             sub.core.add_DOMContentLoaded(&dom, &mut token)?;
             sub.dom = Some(token);
             sub.core.add_NavigationCompleted(&completed, &mut token)?;
@@ -485,6 +507,9 @@ impl Drop for Subscription {
         unsafe {
             if let Some(token) = self.loading.take() {
                 let _ = self.core.remove_ContentLoading(token);
+            }
+            if let Some(token) = self.source_changed.take() {
+                let _ = self.core.remove_SourceChanged(token);
             }
             if let Some(token) = self.dom.take() {
                 let _ = self.core.remove_DOMContentLoaded(token);

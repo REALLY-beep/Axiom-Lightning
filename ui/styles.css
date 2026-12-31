@@ -484,7 +484,10 @@ button.primary:not(:disabled):hover { background: var(--primary-hover) }
 #agentPanel summary::marker { color: var(--accent) }
 #agentConnection { margin-block: 14px 18px }
 #agentConnection dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 12px }
-#agentConnection dd { margin: 0 }
+#agentConnection dd { margin: 0; min-width:0 }
+#agentConnection code { overflow-wrap:anywhere }
+#agentMcpConfig { white-space:pre-wrap; overflow-wrap:anywhere; max-height:240px; overflow:auto }
+#aiPanel .aiPending { overflow-wrap:anywhere; color:var(--text) }
 #agentSessions { margin-top: 8px }
 #agentSessions .install { padding-block: 8px; border-top: 1px solid var(--line); align-items: start }
 #agentSessions details { flex: 1 1 200px; min-width: 0 }

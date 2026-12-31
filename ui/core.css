@@ -133,6 +133,25 @@ body:has(#bookmarksBar:not([hidden])) {
   border-top:1px solid var(--line);
 }
 .panelRows .icon, .panelAction .icon { color:var(--muted) }
+/* Page tools have two separate targets: execute the action, or change its
+   saved availability. The controls stay visible when a tool is off. */
+#toolRows .toolMenuRow { display:flex; align-items:center; gap:4px; min-width:0 }
+#toolRows .toolMenuAction {
+  display:flex; align-items:center; justify-content:flex-start; flex:1; min-width:0;
+  gap:11px; height:38px; padding-inline:10px; text-align:left;
+}
+#toolRows .toolMenuAction > span:not(.pluginIcon) { min-width:0 }
+#toolRows .toolMenuAction > .pluginIcon { flex:none }
+#toolRows button.toolMenuAction:disabled { opacity:.68; color:var(--muted) }
+#toolRows .toolMenuRow[data-enabled=false] .pluginIcon { opacity:.65; filter:saturate(.45) }
+
+#toolRows .toolMenuSwitch {
+  width:52px; height:38px; flex:none; display:grid; place-items:center;
+  cursor:pointer; border-radius:5px;
+}
+#toolRows .toolMenuSwitch:has(input:not(:disabled)):hover { background:var(--hover) }
+#toolRows .toolMenuSwitch input:disabled { cursor:default; opacity:.55 }
+#toolRows .toolMenuSwitch input:focus-visible { outline:2px solid var(--accent); outline-offset:3px }
 .panelRows > button, .savedRow button:first-child, .fileRow, .panelAction {
   width:100%;
   display:flex;

@@ -881,11 +881,8 @@ mod tests {
         let dom_ok = json!({"count":1,"matches":[],"truncated":false}).to_string();
         assert_eq!(responses[6]["result"]["content"][0]["text"], dom_ok);
         assert_eq!(responses[7]["result"]["content"][0]["text"], dom_ok);
-        for index in 8..=11 {
-            assert_eq!(
-                responses[index]["error"]["code"], -32602,
-                "response {index}"
-            );
+        for (index, response) in responses.iter().enumerate().take(12).skip(8) {
+            assert_eq!(response["error"]["code"], -32602, "response {index}");
         }
     }
 

@@ -5,7 +5,10 @@ param([Parameter(Mandatory)][string]$Destination, [string]$TestFolder,
       [switch]$OpenDialog, [string]$ResultFile)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
-$msi=(Get-Item -LiteralPath "$Destination/Axiom-Lightning-Setup-0.2.2-x64.msi").FullName
+$version=@(Get-Content -LiteralPath "$root/Cargo.toml" -TotalCount 8 |
+    Select-String -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)"$')[0].Matches[0].Groups[1].Value
+if(!$version){throw 'Cannot read the release version from Cargo.toml'}
+$msi=(Get-Item -LiteralPath "$Destination/Axiom-Lightning-Setup-$version-x64.msi").FullName
 if ($OpenDialog) {
     trap { [Console]::Error.WriteLine($_.InvocationInfo.PositionMessage); break }
     $engine=New-Object -ComObject WindowsInstaller.Installer

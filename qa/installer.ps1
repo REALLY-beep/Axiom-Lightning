@@ -4,8 +4,11 @@ param([Parameter(Mandatory)][string]$Destination)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $dest = (Get-Item -LiteralPath $Destination).FullName
-$msi = (Get-Item -LiteralPath "$dest/Axiom-Lightning-Setup-0.2.2-x64.msi").FullName
-$zip = (Get-Item -LiteralPath "$dest/Axiom-Lightning-Core-0.2.2-win-x64.zip").FullName
+$version = @(Get-Content -LiteralPath "$root/Cargo.toml" -TotalCount 8 |
+    Select-String -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)"$')[0].Matches[0].Groups[1].Value
+if (!$version) { throw 'Cannot read the release version from Cargo.toml' }
+$msi = (Get-Item -LiteralPath "$dest/Axiom-Lightning-Setup-$version-x64.msi").FullName
+$zip = (Get-Item -LiteralPath "$dest/Axiom-Lightning-Core-$version-win-x64.zip").FullName
 # Administrative extraction bypasses AppSearch. Exercise it on the unmodified
 # package without registering the product or executing an install transaction.
 $engine = New-Object -ComObject WindowsInstaller.Installer

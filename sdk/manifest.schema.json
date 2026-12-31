@@ -1,63 +1,72 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Axiom Lightning Plugin API 0.1",
-  "description": "Один JSON в UTF-8 до 16 КиБ. Уникальность идентификаторов и ссылки между разделами дополнительно проверяет Rust.",
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["api_version", "id", "name", "version", "permissions", "commands", "ui"],
-  "properties": {
-    "api_version": { "const": "0.1" },
-    "id": { "$ref": "#/$defs/id" },
-    "name": { "$ref": "#/$defs/text", "maxLength": 48 },
-    "version": { "type": "string", "pattern": "^[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}$" },
-    "permissions": {
-      "type": "array",
-      "minItems": 2,
-      "maxItems": 4,
-      "uniqueItems": true,
-      "items": { "enum": ["ui.toolbar", "ui.toast", "ui.badge", "tabs.count"] },
-      "allOf": [
-        { "contains": { "const": "ui.toolbar" } },
-        { "contains": { "const": "ui.toast" } }
-      ]
+  "title": "Axiom Lightning Plugin Manifest · API 0.1 и 0.2",
+  "description": "Допустимы API 0.1 (до 16 КиБ) и 0.2 (до 64 КиБ). Уникальность идентификаторов, ссылки между разделами, размеры CSS и запреты сети дополнительно проверяет Rust. Для 0.2 с page.css нужна версия Lightning не ниже 0.3.0-beta.1; для старых сборок используйте API 0.1.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/manifest01"
     },
-    "commands": {
-      "type": "array",
-      "minItems": 1,
-      "maxItems": 4,
-      "uniqueItems": true,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["id", "action", "text"],
-        "properties": {
-          "id": { "$ref": "#/$defs/id" },
-          "action": { "enum": ["toast", "toast_count"] },
-          "text": { "$ref": "#/$defs/text", "maxLength": 160 }
-        }
-      }
-    },
-    "events": {
-      "type": "array",
-      "maxItems": 4,
-      "uniqueItems": true,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["event", "action", "command"],
-        "properties": {
-          "event": { "const": "tabs.count_changed" },
-          "action": { "const": "set_badge" },
-          "command": { "$ref": "#/$defs/id" }
-        }
-      }
-    },
-    "ui": {
+    {
+      "$ref": "#/$defs/manifest02"
+    }
+  ],
+  "$defs": {
+    "manifest01": {
+      "title": "Axiom Lightning Plugin API 0.1",
+      "description": "Один JSON в UTF-8 до 16 КиБ. Уникальность идентификаторов и ссылки между разделами дополнительно проверяет Rust.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["toolbar"],
+      "required": [
+        "api_version",
+        "id",
+        "name",
+        "version",
+        "permissions",
+        "commands",
+        "ui"
+      ],
       "properties": {
-        "toolbar": {
+        "api_version": {
+          "const": "0.1"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/text",
+          "maxLength": 48
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}$"
+        },
+        "permissions": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "ui.toolbar",
+              "ui.toast",
+              "ui.badge",
+              "tabs.count"
+            ]
+          },
+          "allOf": [
+            {
+              "contains": {
+                "const": "ui.toolbar"
+              }
+            },
+            {
+              "contains": {
+                "const": "ui.toast"
+              }
+            }
+          ]
+        },
+        "commands": {
           "type": "array",
           "minItems": 1,
           "maxItems": 4,
@@ -65,41 +74,750 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["command", "label"],
+            "required": [
+              "id",
+              "action",
+              "text"
+            ],
             "properties": {
-              "command": { "$ref": "#/$defs/id" },
-              "label": { "$ref": "#/$defs/text", "maxLength": 24 },
-              "icon": { "enum": ["plugin", "tabs", "timer", "note", "spark", "chart", "bookmark", "focus"] }
+              "id": {
+                "$ref": "#/$defs/id"
+              },
+              "action": {
+                "enum": [
+                  "toast",
+                  "toast_count"
+                ]
+              },
+              "text": {
+                "$ref": "#/$defs/text",
+                "maxLength": 160
+              }
+            }
+          }
+        },
+        "events": {
+          "type": "array",
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "event",
+              "action",
+              "command"
+            ],
+            "properties": {
+              "event": {
+                "const": "tabs.count_changed"
+              },
+              "action": {
+                "const": "set_badge"
+              },
+              "command": {
+                "$ref": "#/$defs/id"
+              }
+            }
+          }
+        },
+        "ui": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "toolbar"
+          ],
+          "properties": {
+            "toolbar": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 4,
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "command",
+                  "label"
+                ],
+                "properties": {
+                  "command": {
+                    "$ref": "#/$defs/id"
+                  },
+                  "label": {
+                    "$ref": "#/$defs/text",
+                    "maxLength": 24
+                  },
+                  "icon": {
+                    "enum": [
+                      "plugin",
+                      "tabs",
+                      "timer",
+                      "note",
+                      "spark",
+                      "chart",
+                      "bookmark",
+                      "focus"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "$ref": "#/$defs/hasBadge"
+          },
+          "then": {
+            "properties": {
+              "permissions": {
+                "contains": {
+                  "const": "ui.badge"
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "permissions": {
+                "not": {
+                  "contains": {
+                    "const": "ui.badge"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/hasBadge"
+              },
+              {
+                "$ref": "#/$defs/hasToastCount"
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "permissions": {
+                "contains": {
+                  "const": "tabs.count"
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "permissions": {
+                "not": {
+                  "contains": {
+                    "const": "tabs.count"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "manifest02": {
+      "title": "Axiom Lightning Plugin API 0.2",
+      "description": "Один JSON в UTF-8 до 64 КиБ. Без кнопок допустим только вариант с page.css; с кнопками — UI-плагин с необязательным page.css.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/manifest02PageOnly"
+        },
+        {
+          "$ref": "#/$defs/manifest02WithUi"
+        }
+      ]
+    },
+    "manifest02PageOnly": {
+      "title": "Axiom Lightning Plugin API 0.2 · только оформление страниц",
+      "description": "Плагин без кнопок: единственное разрешение page.css и раздел page. До 64 КиБ.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "api_version",
+        "id",
+        "name",
+        "version",
+        "permissions",
+        "page"
+      ],
+      "properties": {
+        "api_version": {
+          "const": "0.2"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/text",
+          "maxLength": 48
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}$"
+        },
+        "permissions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "const": "page.css"
+          }
+        },
+        "commands": {
+          "type": "array",
+          "maxItems": 0,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "action",
+              "text"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/id"
+              },
+              "action": {
+                "enum": [
+                  "toast",
+                  "toast_count"
+                ]
+              },
+              "text": {
+                "$ref": "#/$defs/text",
+                "maxLength": 160
+              }
+            }
+          }
+        },
+        "events": {
+          "type": "array",
+          "maxItems": 0,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "event",
+              "action",
+              "command"
+            ],
+            "properties": {
+              "event": {
+                "const": "tabs.count_changed"
+              },
+              "action": {
+                "const": "set_badge"
+              },
+              "command": {
+                "$ref": "#/$defs/id"
+              }
+            }
+          }
+        },
+        "ui": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "toolbar": {
+              "type": "array",
+              "maxItems": 0,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "command",
+                  "label"
+                ],
+                "properties": {
+                  "command": {
+                    "$ref": "#/$defs/id"
+                  },
+                  "label": {
+                    "$ref": "#/$defs/text",
+                    "maxLength": 24
+                  },
+                  "icon": {
+                    "enum": [
+                      "plugin",
+                      "tabs",
+                      "timer",
+                      "note",
+                      "spark",
+                      "chart",
+                      "bookmark",
+                      "focus"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "page": {
+          "$ref": "#/$defs/page"
+        }
+      }
+    },
+    "manifest02WithUi": {
+      "title": "Axiom Lightning Plugin API 0.2 · с кнопками",
+      "description": "Плагин с кнопками (1–4 команды) и необязательным оформлением страниц. До 64 КиБ.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "api_version",
+        "id",
+        "name",
+        "version",
+        "permissions",
+        "commands",
+        "ui"
+      ],
+      "properties": {
+        "api_version": {
+          "const": "0.2"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/text",
+          "maxLength": 48
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}$"
+        },
+        "permissions": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 5,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "ui.toolbar",
+              "ui.toast",
+              "ui.badge",
+              "tabs.count",
+              "page.css"
+            ]
+          },
+          "allOf": [
+            {
+              "contains": {
+                "const": "ui.toolbar"
+              }
+            },
+            {
+              "contains": {
+                "const": "ui.toast"
+              }
+            }
+          ]
+        },
+        "commands": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "action",
+              "text"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/id"
+              },
+              "action": {
+                "enum": [
+                  "toast",
+                  "toast_count"
+                ]
+              },
+              "text": {
+                "$ref": "#/$defs/text",
+                "maxLength": 160
+              }
+            }
+          }
+        },
+        "events": {
+          "type": "array",
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "event",
+              "action",
+              "command"
+            ],
+            "properties": {
+              "event": {
+                "const": "tabs.count_changed"
+              },
+              "action": {
+                "const": "set_badge"
+              },
+              "command": {
+                "$ref": "#/$defs/id"
+              }
+            }
+          }
+        },
+        "ui": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "toolbar"
+          ],
+          "properties": {
+            "toolbar": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 4,
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "command",
+                  "label"
+                ],
+                "properties": {
+                  "command": {
+                    "$ref": "#/$defs/id"
+                  },
+                  "label": {
+                    "$ref": "#/$defs/text",
+                    "maxLength": 24
+                  },
+                  "icon": {
+                    "enum": [
+                      "plugin",
+                      "tabs",
+                      "timer",
+                      "note",
+                      "spark",
+                      "chart",
+                      "bookmark",
+                      "focus"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "page": {
+          "$ref": "#/$defs/page"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "permissions"
+            ],
+            "properties": {
+              "permissions": {
+                "contains": {
+                  "const": "page.css"
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "page"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "page"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "$ref": "#/$defs/hasBadge"
+          },
+          "then": {
+            "properties": {
+              "permissions": {
+                "contains": {
+                  "const": "ui.badge"
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "permissions": {
+                "not": {
+                  "contains": {
+                    "const": "ui.badge"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/hasBadge"
+              },
+              {
+                "$ref": "#/$defs/hasToastCount"
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "permissions": {
+                "contains": {
+                  "const": "tabs.count"
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "permissions": {
+                "not": {
+                  "contains": {
+                    "const": "tabs.count"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "action",
+        "text"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "action": {
+          "enum": [
+            "toast",
+            "toast_count"
+          ]
+        },
+        "text": {
+          "$ref": "#/$defs/text",
+          "maxLength": 160
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "action",
+        "command"
+      ],
+      "properties": {
+        "event": {
+          "const": "tabs.count_changed"
+        },
+        "action": {
+          "const": "set_badge"
+        },
+        "command": {
+          "$ref": "#/$defs/id"
+        }
+      }
+    },
+    "toolbarItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "label"
+      ],
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/id"
+        },
+        "label": {
+          "$ref": "#/$defs/text",
+          "maxLength": 24
+        },
+        "icon": {
+          "enum": [
+            "plugin",
+            "tabs",
+            "timer",
+            "note",
+            "spark",
+            "chart",
+            "bookmark",
+            "focus"
+          ]
+        }
+      }
+    },
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "css"
+      ],
+      "properties": {
+        "css": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "domains",
+              "css"
+            ],
+            "properties": {
+              "domains": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 16,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 253,
+                  "pattern": "^(\\*\\.)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+                },
+                "description": "Имя сайта без схемы, порта и пути. Необязательный префикс *.! Хост совпадает с доменом и его поддоменами. Служебный lightning.localhost и его поддомены стилей не получают."
+              },
+              "paths": {
+                "type": "array",
+                "maxItems": 16,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "^/[^\\s?#*\\\\]*$"
+                },
+                "description": "Пути начинаются с / и задают префикс по сегментам: /watch покрывает /watch и /watch/..., но не /watcher. Пустой список или отсутствие paths означают все пути сайта."
+              },
+              "css": {
+                "type": "string",
+                "minLength": 1,
+                "description": "До 32 КиБ UTF-8. Только декларативный CSS: без @import, expression(), javascript:, image-set(), src() и </style; url() разрешён только с data: URL. Управляющие символы (кроме tab, LF, CR, FF) запрещены."
+              }
+            }
+          }
+        }
+      },
+      "description": "Правила оформления страниц. Не более 16 правил; каждое проверяется отдельно. Требуют разрешения page.css и API 0.2."
+    },
+    "pageRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "domains",
+        "css"
+      ],
+      "properties": {
+        "domains": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^(\\*\\.)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+          },
+          "description": "Имя сайта без схемы, порта и пути. Необязательный префикс *.! Хост совпадает с доменом и его поддоменами. Служебный lightning.localhost и его поддомены стилей не получают."
+        },
+        "paths": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^/[^\\s?#*\\\\]*$"
+          },
+          "description": "Пути начинаются с / и задают префикс по сегментам: /watch покрывает /watch и /watch/..., но не /watcher. Пустой список или отсутствие paths означают все пути сайта."
+        },
+        "css": {
+          "type": "string",
+          "minLength": 1,
+          "description": "До 32 КиБ UTF-8. Только декларативный CSS: без @import, expression(), javascript:, image-set(), src() и </style; url() разрешён только с data: URL. Управляющие символы (кроме tab, LF, CR, FF) запрещены."
+        }
+      }
+    },
+    "hasBadge": {
+      "required": [
+        "events"
+      ],
+      "properties": {
+        "events": {
+          "minItems": 1
+        }
+      }
+    },
+    "hasToastCount": {
+      "required": [
+        "commands"
+      ],
+      "properties": {
+        "commands": {
+          "contains": {
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "const": "toast_count"
+              }
             }
           }
         }
       }
-    }
-  },
-  "allOf": [
-    {
-      "if": { "$ref": "#/$defs/hasBadge" },
-      "then": { "properties": { "permissions": { "contains": { "const": "ui.badge" } } } },
-      "else": { "properties": { "permissions": { "not": { "contains": { "const": "ui.badge" } } } } }
     },
-    {
-      "if": {
-        "anyOf": [
-          { "$ref": "#/$defs/hasBadge" },
-          { "properties": { "commands": { "contains": { "properties": { "action": { "const": "toast_count" } } } } } }
-        ]
-      },
-      "then": { "properties": { "permissions": { "contains": { "const": "tabs.count" } } } },
-      "else": { "properties": { "permissions": { "not": { "contains": { "const": "tabs.count" } } } } }
-    }
-  ],
-  "$defs": {
-    "id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,47}$" },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,47}$"
+    },
     "text": {
       "type": "string",
       "pattern": "\\S",
-      "not": { "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff]" }
-    },
-    "hasBadge": { "required": ["events"], "properties": { "events": { "minItems": 1 } } }
+      "not": {
+        "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff]"
+      }
+    }
   }
 }

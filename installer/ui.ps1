@@ -11,7 +11,7 @@ Add-MsiTable Dialog 'Dialog|HCentering|VCentering|Width|Height|Attributes|Title|
 )
 Add-MsiTable Control 'Dialog_|Control|Type|X|Y|Width|Height|Attributes|Property|Text|Control_Next|Help' 's72|s50|s20|i2|i2|i2|i2|I4|S72|L0|S50|L50' 'Dialog_|Control' @(
     'FolderDlg|Heading|Text|16|12|346|25|3||{\Title}Axiom Lightning||',
-    'FolderDlg|Subtitle|Text|17|39|344|23|3||Версия [ProductVersion] для Windows x64. Только для текущего пользователя.||',
+    'FolderDlg|Subtitle|Text|17|39|344|23|3||Версия [FullVersion] для Windows x64. Для текущего пользователя.||',
     'FolderDlg|Label|Text|17|66|344|15|3||Папка установки||',
     'FolderDlg|Location|PathEdit|17|83|262|20|3|INSTALLDIR||Browse|Папка установки¦Папка установки',
     'FolderDlg|Browse|PushButton|285|82|76|22|3||Обзор...|Install|',

@@ -129,7 +129,7 @@ fn confirm(session: &str, origin: &str, action: &str, label: &str) -> bool {
             None,
             &message,
             w!("Lightning · Управление агентом"),
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
         ) == IDYES
     }
 }
@@ -335,10 +335,14 @@ impl Host<'_> {
                         "Чтение, нажатия, ввод и снимки без запроса. Скачивание с подтверждением."
                     }
                 };
-                ensure!(
-                    confirm(self.name, &origin, "доступ до конца сеанса", rights),
-                    "Site access denied"
-                );
+                // The native consent belongs to the isolated worker, not the
+                // browser window. Give the AI panel a bounded status while
+                // this worker is blocked waiting for the human's decision.
+                let pending = self.dir.join("pending-site.json");
+                write_json(&pending, &json!({"origin":origin,"token":self.token}))?;
+                let allowed = confirm(self.name, &origin, "доступ до конца сеанса", rights);
+                let _ = fs::remove_file(&pending);
+                ensure!(allowed, "Site access denied");
                 self.check()?;
                 self.approved.push(origin.clone());
             }
@@ -617,6 +621,10 @@ pub fn serve(root: &Path, dir: &Path, name: &str) -> Result<()> {
     let stop = dir.join("stop");
     if stop.try_exists()? {
         fs::remove_file(&stop)?;
+    }
+    let pending = dir.join("pending-site.json");
+    if pending.try_exists()? {
+        fs::remove_file(&pending)?;
     }
     let events = EventLoop::new();
     let window = WindowBuilder::new()

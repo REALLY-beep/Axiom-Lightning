@@ -55,7 +55,7 @@ pub(super) fn get(path: &str, limit: usize, api: bool) -> anyhow::Result<Option<
     foreach ($manifest in 'Cargo.toml','Cargo.lock') {
         $path = Join-Path $build $manifest
         $text = Get-Content -Raw -LiteralPath $path
-        $versionPattern = '(name = "axiom-lightning"\r?\n)version = "[0-9.]+"'
+        $versionPattern = '(name = "axiom-lightning"\r?\n)version = "[0-9A-Za-z.+-]+"'
         if ($text -notmatch $versionPattern) { throw "Could not set the older version in $manifest" }
         $text -replace $versionPattern, '${1}version = "0.2.1"' | Set-Content -LiteralPath $path -Encoding utf8NoBOM
     }
@@ -89,8 +89,16 @@ function ReplyToUpgrade([bool]$install) {
 function Test-LightningUpgrade {
     $script:stage = 'Create isolated upgrade fixture'
     $releaseExe = $script:exe
-    $version = (Get-Item -LiteralPath $releaseExe).VersionInfo.ProductVersion -replace '^(\d+\.\d+\.\d+)\.0$', '${1}'
-    if ($version -ne '0.2.2') { throw "Expected the 0.2.2 release build, found $version" }
+    $version = @(Get-Content -LiteralPath "$lightning/Cargo.toml" -TotalCount 8 |
+        Select-String -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)"$')[0].Matches[0].Groups[1].Value
+    if (!$version) { throw 'Cannot read the release version from Cargo.toml' }
+    $releaseVersion = (Get-Item -LiteralPath $releaseExe).VersionInfo.ProductVersion
+    if ($releaseVersion -notin @($version, "$version.0")) {
+        throw "Expected the $version release build, found $releaseVersion"
+    }
+    if ($PreviousRelease -and $version -ne '0.2.2') {
+        throw 'The -PreviousRelease scenario is pinned to the published 0.2.2 build; run it from the 0.2.2 release assets.'
+    }
     $legacyRoot = Join-Path $lightning 'dist/0.2.1'
     $script:exe = Join-Path $testRoot 'axiom-lightning.exe'
     $cache = Join-Path $profile 'pending-update.bin'
@@ -188,7 +196,7 @@ function Test-LightningUpgrade {
         OpenBrowser
         $null = Await 'the old host restores settings and verifies the cache with no HTTP assets' {
             (Address) -ceq 'about:preferences' -and
-            (ReadText (Find -id updateStatus)) -match 'Версия 0\.2\.2\b' -and
+            (ReadText (Find -id updateStatus)) -match "Версия $([regex]::Escape($version))\b" -and
             (Find -id installUpdate -kind Button)
         }
         if ((Get-FileHash -LiteralPath $script:exe).Hash -ne $oldHash) { throw 'The restarted host installed without consent' }

@@ -196,7 +196,7 @@ pub fn status(root: &Path) -> Value {
     json!({
         "type":"agent", "policy":policy(root).unwrap_or_default(),
         "sessions":sessions, "exe":std::env::current_exe().ok(),
-        "hasPilot":cfg!(feature="skydive")
+        "profile":root, "hasPilot":cfg!(feature="skydive")
     })
 }
 
@@ -225,12 +225,18 @@ fn dispatch(root: &Path, session: &str, dir: &Path, request: Value) -> Result<Va
 pub fn entry() -> Option<Result<()>> {
     let mut args = std::env::args_os().skip(1);
     let mode = args.next()?;
-    if mode != "agent" && mode != "--lightning-agent-host" {
+    let top_level = mode == "capabilities";
+    if mode != "agent" && mode != "--lightning-agent-host" && !top_level {
         return None;
     }
     Some((|| {
         let root = Profile::location()?;
-        let args: Vec<_> = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let mut args: Vec<_> = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
+        if top_level {
+            // Shortcut for the static `agent capabilities` command. Extra
+            // arguments reach the normal parser instead of opening a window.
+            args.insert(0, "capabilities".into());
+        }
         if mode == "--lightning-agent-host" {
             let name = args.first().context("Missing session")?;
             return worker::serve(&root, &folder(&root, name)?, name);

@@ -1232,13 +1232,13 @@ fn tampered_or_broken_css_plugins_contribute_nothing() {
         registry
             .page_css()
             .css_for(&watch)
-            .contains("Режим просмотра")
+            .contains("Tung Tung Sahur")
     );
 
     // A changed file fails the digest check on restart and contributes no CSS,
     // even though the catalog still lists the plugin and its permissions.
     let path = dir.path().join("plugins/plugin-watch-takeover.json");
-    let altered = WATCH.replace("Режим просмотра", "Подмена");
+    let altered = WATCH.replace("Tung Tung Sahur", "Подмена");
     fs::write(&path, altered).unwrap();
     let mut registry = Registry::open(dir.path());
     let view = &registry.views(1)[0];
@@ -1246,7 +1246,7 @@ fn tampered_or_broken_css_plugins_contribute_nothing() {
     assert!(registry.page_css().is_empty());
     assert!(!registry.has_page_css());
     let script = registry.page_css().script_for(&watch);
-    assert!(!script.contains("Режим просмотра"));
+    assert!(!script.contains("Tung Tung Sahur"));
     assert!(script.ends_with("([])"));
     assert!(registry.apply(enable(), 1).is_err());
     assert!(registry.page_css().is_empty());
@@ -1297,7 +1297,7 @@ fn page_css_path_scoped_example_and_multiple_plugins_are_deterministic() {
         "https://youtube.com./watch",
     ] {
         let css = css_for(&registry, matching);
-        assert!(css.contains("Режим просмотра"), "{matching}");
+        assert!(css.contains("Tung Tung Sahur"), "{matching}");
         assert!(css.contains("data:image/svg+xml"), "{matching}");
     }
     for non_matching in [
@@ -1315,12 +1315,12 @@ fn page_css_path_scoped_example_and_multiple_plugins_are_deterministic() {
     let home_script = registry
         .page_css()
         .script_for(&Url::parse("https://youtube.com/").unwrap());
-    assert!(home_script.contains("Режим просмотра"));
+    assert!(home_script.contains("Tung Tung Sahur"));
     assert!(home_script.contains("\"p\":[\"/watch\"]"));
     let foreign_script = registry
         .page_css()
         .script_for(&Url::parse("https://example.org/").unwrap());
-    assert!(!foreign_script.contains("Режим просмотра"));
+    assert!(!foreign_script.contains("Tung Tung Sahur"));
     assert!(foreign_script.ends_with("([])"));
 
     // Deterministic concatenation in install order across plugins.

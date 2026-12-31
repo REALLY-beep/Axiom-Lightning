@@ -505,7 +505,9 @@ $('#file').onchange = async event => {
   const file = event.target.files[0];
   event.target.value = '';
   if (!file) return;
-  if (file.size > 16384) return notice('Файл больше 16 КиБ');
+  // API 0.1 manifests are limited to 16 KiB and API 0.2 to 64 KiB; the host
+  // re-checks the exact byte limit against api_version.
+  if (file.size > 65536) return notice('Файл больше 64 КиБ');
   try {
     const manifest = await file.text();
     JSON.parse(manifest);
@@ -674,12 +676,17 @@ function renderAgentSessions(sessions) {
   }
   if (focused) (list.querySelector('summary') || $('#agentRefresh')).focus({preventScroll:true});
 }
-function renderAgent({policy, sessions, exe, hasPilot}) {
+function renderAgent({policy, sessions, exe, profile, hasPilot}) {
   const preserve = agentChanged() && policy.enabled === agentPolicy.enabled && policy.mode === agentPolicy.mode;
   agentPolicy = policy;
   $('#agentPanel').hidden = false;
   $('#agentPlugin').hidden = !hasPilot;
   $('#agentExe').textContent = exe || 'Не удалось определить путь к программе';
+  $('#agentProfile').textContent = profile || 'Не удалось определить профиль';
+  $('#agentMcpConfig').textContent = exe && profile ? JSON.stringify({
+    mcpServers: {lightning: {command:exe, args:['agent','--session','work','mcp'],
+      env:{LIGHTNING_PROFILE:profile}}}
+  }, null, 2) : 'Конфигурация недоступна.';
   if (!preserve) restoreAgentPolicy();
   else updateAgentButtons();
   renderAgentSessions(sessions);

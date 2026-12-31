@@ -35,19 +35,19 @@ function New-FixtureMsi([string]$version,[string]$exe,[string]$product,[string]$
     [IO.Compression.ZipFile]::CreateFromDirectory("$pkg/content",$archive)
     $scriptFile=Join-Path $setup.Root installer/build.ps1
     Set-FixtureChannel "$lightning/installer/build.ps1" $scriptFile
+    # The installer script reads the release version from Cargo.toml next to installer/.
+    "version = `"$version`"" | Set-Content -LiteralPath (Join-Path $setup.Root 'Cargo.toml') -Encoding ascii
     $src=[IO.File]::ReadAllText($scriptFile).
-        Replace("0.2.2",$version).
-        Replace('{787D9006-8BA4-4729-B2FB-96734B554FB4}',$product).
         Replace('52C0F4B2.ADCE.43EF.98FE.C90BE69F0194',$setup.Channel).
         Replace('Software\Axiom Lightning\Installer',$setup.Registry).
         Replace('StartMenu|ProgramMenuFolder|Axiom Lightning','StartMenu|INSTALLDIR|QA Start').
         Replace('Desktop|DesktopFolder|Axiom Lightning','Desktop|INSTALLDIR|QA Desktop')
     if ($src -match '52C0F4B2|787D9006|StartMenu\|ProgramMenuFolder|Desktop\|DesktopFolder' -or
-        !$src.Contains($product) -or !$src.Contains($setup.Registry) -or !$src.Contains($setup.Channel)) {
+        !$src.Contains($setup.Registry) -or !$src.Contains($setup.Channel)) {
         throw 'Refusing to run an unisolated installer'
     }
     [IO.File]::WriteAllText($scriptFile,$src)
-    pwsh -NoProfile -File $scriptFile -Destination $pkg | Out-Host
+    pwsh -NoProfile -File $scriptFile -Destination $pkg -ProductCode $product | Out-Host
     if ($LASTEXITCODE) {throw 'Test MSI build failed'}
     $file=Get-Item "$pkg/Axiom-Lightning-Setup-$version-x64.msi"
     $db=(New-Object -ComObject WindowsInstaller.Installer).OpenDatabase($file.FullName,0)
