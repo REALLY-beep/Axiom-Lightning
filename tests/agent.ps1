@@ -243,13 +243,32 @@ function CheckAgentMcp([string]$session, [string]$url, $active) {
         } }
         $greeting = ReceiveMcpReply $mcp 1
         if ($greeting.protocolVersion -cne '2025-06-18' -or $greeting.serverInfo.name -cne 'axiom-lightning' -or
-            !$greeting.capabilities.Contains('tools')) { throw 'Unexpected MCP initialize response' }
+            !$greeting.capabilities.Contains('tools') -or !$greeting.capabilities.Contains('resources') -or
+            $greeting.instructions -notlike '*capabilities*') { throw 'Unexpected MCP initialize response' }
         SendMcpMessage $mcp @{ jsonrpc = '2.0'; method = 'notifications/initialized' }
         SendMcpMessage $mcp @{ jsonrpc = '2.0'; id = 2; method = 'tools/list'; params = @{} }
         $discovery = ReceiveMcpReply $mcp 2
-        $names = @('tabs','activate','close','open','inspect','click','type','wait','screenshot','downloads','log','stop','run')
+        $names = @('capabilities','tabs','activate','close','open','inspect','dom','click','type','wait','screenshot','downloads','log','stop','run')
         if (Compare-Object $names @($discovery.tools | ForEach-Object { $_.name }) -CaseSensitive) {
             throw 'The MCP tool names do not match the CLI actions'
+        }
+        SendMcpMessage $mcp @{ jsonrpc = '2.0'; id = 10; method = 'resources/list'; params = @{} }
+        $listed = ReceiveMcpReply $mcp 10
+        if (@($listed.resources | Where-Object uri -CEQ 'lightning://capabilities').Count -ne 1) {
+            throw 'MCP did not publish the capabilities resource'
+        }
+        SendMcpMessage $mcp @{ jsonrpc = '2.0'; id = 11; method = 'resources/read'; params = @{ uri = 'lightning://capabilities' } }
+        $resource = ReceiveMcpReply $mcp 11
+        if (($resource.contents[0].text | ConvertFrom-Json -AsHashtable).product -cne 'Axiom Lightning') {
+            throw 'MCP capabilities resource returned unexpected data'
+        }
+        SendMcpMessage $mcp @{ jsonrpc = '2.0'; id = 12; method = 'tools/call'; params = @{ name = 'dom'; arguments = @{ selector = 'input'; limit = 10 } } }
+        $domReply = ReceiveMcpReply $mcp 12
+        if ($domReply.isError) { throw $domReply.content[0].text }
+        $dom = $domReply.content[0].text | ConvertFrom-Json -AsHashtable
+        if ($dom.count -ne 3 -or @($dom.matches).Count -ne 3 -or
+            @($dom.matches | Where-Object { $_.Contains('value') }).Count) {
+            throw 'MCP dom returned unexpected input summaries'
         }
         SendMcpMessage $mcp @{ jsonrpc = '2.0'; id = 3; method = 'tools/call'; params = @{ name = 'tabs'; arguments = @{} } }
         $tabResult = ReceiveMcpReply $mcp 3
@@ -287,9 +306,16 @@ try {
     $null = New-Item -ItemType Directory -Path $profile
 
     $script:stage = 'Agent is disabled in a clean profile'
+    $capabilities = ReadAgentJson (InvokeAgent 'primary' @('capabilities'))
+    if ($capabilities.product -cne 'Axiom Lightning' -or $capabilities.access.modes -notcontains 'auto' -or
+        @($capabilities.tools | Where-Object name -CEQ 'dom').Count -ne 1 -or
+        (Test-Path -LiteralPath (Join-Path $profile 'agents'))) {
+        throw 'Capabilities must describe tools without enabling or starting a session'
+    }
     ConfirmAgentDenial 'primary' @('tabs','list') 'Agent disabled'
+    if (Test-Path -LiteralPath (Join-Path $profile 'agents')) { throw 'A denied command created a session directory' }
     SetAgentPolicy $origin $true
-    WriteAgentPass 'The default policy denies the Agent until enabled'
+    WriteAgentPass 'The default policy denies worker actions while static capabilities stay available'
 
     $script:stage = 'Open and inspect parallel, isolated Agent sessions'
     $initial = ReadAgentJson (InvokeAgent 'primary' @('tabs','list'))
@@ -329,6 +355,19 @@ try {
     }
     WriteAgentPass 'Inspect finds the visible controls, click waits for the enabled button and wait sees the delayed result'
 
+    $script:stage = 'Query the main document with the read-only dom command'
+    $dom = ReadAgentJson (InvokeAgent 'primary' @('dom', '#entry'))
+    if ($dom.count -ne 1 -or @($dom.matches).Count -ne 1 -or $dom.matches[0].tag -cne 'input' -or
+        $dom.matches[0].id -cne 'entry' -or $dom.matches[0].Contains('value') -or
+        ($dom | ConvertTo-Json -Depth 8 -Compress).Contains($value)) {
+        throw 'CLI dom returned unexpected or value-bearing input data'
+    }
+    $protected = ReadAgentJson (InvokeAgent 'primary' @('dom', 'input[type=password]', '--limit', '5'))
+    if ($protected.count -ne 1 -or @($protected.matches).Count -ne 1 -or $protected.matches[0].Contains('value')) {
+        throw 'CLI dom exposed a protected input'
+    }
+    WriteAgentPass 'dom returns bounded selector summaries without control values'
+
     $script:stage = 'Capture a PNG and inspect the downloads list'
     $pngPath = Join-Path $testRoot 'fixture.png'
     $shot = ReadAgentJson (InvokeAgent 'primary' @('screenshot', $pngPath))
@@ -365,7 +404,7 @@ try {
 
     $script:stage = 'Verify MCP discovery and access to the existing CLI session'
     CheckAgentMcp 'primary' $mainUrl $primaryTab.id
-    WriteAgentPass 'MCP initializes over stdio, lists tools and reads the same scoped session as the CLI'
+    WriteAgentPass 'MCP initializes over stdio, lists tools, serves capabilities/dom and reads the same scoped session as the CLI'
 
     $script:stage = 'Check the action log for entered or observed text'
     $logReply = InvokeAgent 'primary' @('log')
