@@ -154,6 +154,10 @@ Add-MsiTable Media 'DiskId|LastSequence|DiskPrompt|Cabinet|VolumeLabel|Source' '
 # Retain the per-user location through major upgrades and maintenance.
 # A command-line INSTALLDIR or the explicit UI selection has priority.
 $registry.Add("InstallLocation|1|Software\Axiom Lightning\Installer|InstallLocation|[INSTALLDIR]|$($componentIds[''])")
+# AppSearch queries Signature even for registry-only locators. Keep the table
+# empty so PriorLocation stays a raw registry value, not a file search.
+# https://learn.microsoft.com/windows/win32/msi/appsearch-action
+Add-MsiTable Signature 'Signature|FileName|MinVersion|MaxVersion|MinSize|MaxSize|MinDate|MaxDate|Languages' 's72|s255|S20|S20|I4|I4|I4|I4|S255' 'Signature' @()
 Add-MsiTable RegLocator 'Signature_|Root|Key|Name|Type' 's72|i2|s255|S255|I2' 'Signature_' @(
     'PriorLocation|1|Software\Axiom Lightning\Installer|InstallLocation|18'
 )

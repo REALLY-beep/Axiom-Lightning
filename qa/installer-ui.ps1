@@ -11,6 +11,12 @@ if ($OpenDialog) {
     $engine=New-Object -ComObject WindowsInstaller.Installer
     $engine.UILevel=5
     $session=$engine.OpenPackage($msi,1)
+    # Run the real pre-dialog lookup before checking the default location.
+    # Clear its result to make this particular test independent of prior installs.
+    $engine.UILevel=2
+    if ($session.DoAction('AppSearch') -ne 1) { throw 'AppSearch failed before FolderDlg' }
+    $session.Property('PRIORFOLDER')=''
+    $engine.UILevel=5
     foreach($step in 'CostInitialize','FileCost','CostFinalize') {
         $status=$session.DoAction($step)
         if($status -ne 1){ throw "$step failed with status $status" }

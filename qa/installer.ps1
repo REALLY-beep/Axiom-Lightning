@@ -6,6 +6,14 @@ $root = Split-Path -Parent $PSScriptRoot
 $dest = (Get-Item -LiteralPath $Destination).FullName
 $msi = (Get-Item -LiteralPath "$dest/Axiom-Lightning-Setup-0.2.1-x64.msi").FullName
 $zip = (Get-Item -LiteralPath "$dest/Axiom-Lightning-Core-0.2.1-win-x64.zip").FullName
+# Administrative extraction bypasses AppSearch. Exercise it on the unmodified
+# package without registering the product or executing an install transaction.
+$engine = New-Object -ComObject WindowsInstaller.Installer
+$engine.UILevel = 2
+$session = $engine.OpenPackage($msi, 1)
+$status = $session.DoAction('AppSearch')
+if ($status -ne 1) { throw "AppSearch failed ($status). Check Signature and RegLocator before shipping." }
+Write-Output 'PASS Windows Installer AppSearch before folder selection'
 $stage = (New-Item -ItemType Directory -Path "$root/target/test-msi-$([guid]::NewGuid().ToString('N'))").FullName
 $admin = Join-Path $stage 'image'
 $arguments = '/a "{0}" /qn /norestart TARGETDIR="{1}" /L*v "{2}"' -f $msi,$admin,"$stage/test.log"
