@@ -1,10 +1,7 @@
 //! SDK 0.2 declarative page CSS. Manifests carry only host/path scoped CSS
 //! text; the host compiles it into one constructed stylesheet per document.
 //! No page code, DOM access, network permission or IPC is added.
-use std::{
-    cell::Cell,
-    rc::Rc,
-};
+use std::{cell::Cell, rc::Rc};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -85,7 +82,9 @@ fn normalize_domain(raw: &str) -> Option<String> {
         (1..=63).contains(&label.len())
             && !label.starts_with('-')
             && !label.ends_with('-')
-            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
     });
     valid.then(|| raw.to_ascii_lowercase())
 }
@@ -216,7 +215,10 @@ fn check_css(css: &str) -> Result<(), String> {
         ("@import", "CSS не может использовать @import"),
         ("expression(", "CSS не может использовать expression("),
         ("javascript:", "CSS не может использовать javascript:"),
-        ("image-set(", "CSS не может загружать изображения через image-set("),
+        (
+            "image-set(",
+            "CSS не может загружать изображения через image-set(",
+        ),
         ("src(", "CSS не может использовать функцию src("),
         ("</style", "CSS не может содержать </style"),
     ] {
@@ -240,6 +242,10 @@ fn check_css(css: &str) -> Result<(), String> {
 pub(super) fn host_matches(host: &str, domain: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+    // The shell and other internal Lightning pages never accept page CSS.
+    if host == "lightning.localhost" || host.ends_with(".lightning.localhost") {
+        return false;
+    }
     !domain.is_empty()
         && (host == domain
             || host
@@ -279,7 +285,10 @@ impl Rule {
     fn matches(&self, url: &Url) -> bool {
         self.host_matches(url)
             && (self.paths.is_empty()
-                || self.paths.iter().any(|prefix| path_matches(prefix, url.path())))
+                || self
+                    .paths
+                    .iter()
+                    .any(|prefix| path_matches(prefix, url.path())))
     }
 }
 

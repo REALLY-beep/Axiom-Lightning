@@ -144,7 +144,13 @@ impl Win {
         })
     }
 
-    fn open(&mut self, index: usize, engine: &mut Engine, _plugins: &Registry) -> Result<()> {
+    fn open(
+        &mut self,
+        index: usize,
+        engine: &mut Engine,
+        _plugins: &Registry,
+        private: bool,
+    ) -> Result<()> {
         let tab = &mut self.tabs[index];
         if !tab.sleeping() {
             return Ok(());
@@ -160,7 +166,13 @@ impl Win {
             .and_then(|m| crate::traffic::Subscription::attach(&page, m.counters.clone()).ok());
         #[cfg(feature = "adblock")]
         let adblock = _plugins.adblock.attach(&page);
-        let page_css = crate::plugins::page_css::attach(&page, _plugins.page_css());
+        // Incognito must not inherit page styling from the normal profile,
+        // even if a plugin directory happens to be reachable there.
+        let page_css = if private {
+            None
+        } else {
+            crate::plugins::page_css::attach(&page, _plugins.page_css())
+        };
         if index != self.active || self.minimized.get() {
             view::background(&page, true);
         }
@@ -584,7 +596,7 @@ impl Browser {
                     let _ = self.engine.proxy.send_event((id, Message::WakeNext));
                 }
                 if let Some(at) = win.tabs.iter().position(|t| t.id == tab_id && t.sleeping()) {
-                    win.open(at, &mut self.engine, &self.plugins)?;
+                    win.open(at, &mut self.engine, &self.plugins, self.library.private)?;
                     if at == win.active {
                         win.place(true);
                     }
@@ -697,7 +709,12 @@ impl Browser {
                         if let Some(url) = url {
                             ensure!(security::valid_url(&url), "Некорректный адрес");
                             win.add(SavedTab::new(&url, ""));
-                            win.open(win.active, &mut self.engine, &self.plugins)?;
+                            win.open(
+                                win.active,
+                                &mut self.engine,
+                                &self.plugins,
+                                self.library.private,
+                            )?;
                             win.place(true);
                             win.snapshot(self.layout, self.theme, self.search, &self.plugins);
                         }
@@ -1022,7 +1039,14 @@ impl Browser {
                 all = true;
             }
         }
-        if focus && let Err(err) = win.open(win.active, &mut self.engine, &self.plugins) {
+        if focus
+            && let Err(err) = win.open(
+                win.active,
+                &mut self.engine,
+                &self.plugins,
+                self.library.private,
+            )
+        {
             win.notice(&format!("{err:#}"));
         }
         win.place(focus);
@@ -1044,14 +1068,17 @@ impl Browser {
             // already loaded tab, including tabs opened before installation.
             // Dropping the old subscription removes its sheet; the new one
             // applies the current registry snapshot to the live document.
-            let snapshot = self.plugins.page_css();
+            let snapshot = (!self.library.private)
+                .then(|| self.plugins.page_css())
+                .filter(|snapshot| !snapshot.is_empty());
             for other in &mut self.wins {
                 for tab in &mut other.tabs {
                     tab.page_css = None;
-                    tab.page_css = tab
-                        .view
-                        .as_ref()
-                        .and_then(|view| crate::plugins::page_css::attach(view, snapshot.clone()));
+                    tab.page_css = snapshot.as_ref().and_then(|snapshot| {
+                        tab.view.as_ref().and_then(|view| {
+                            crate::plugins::page_css::attach(view, snapshot.clone())
+                        })
+                    });
                 }
             }
         }

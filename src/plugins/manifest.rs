@@ -195,21 +195,23 @@ fn canonical_shape(raw: &str, api: &str) -> bool {
     let page_ok = match root.get("page") {
         None => true,
         Some(page) if v2 => page.as_object().is_some_and(|page| {
-            page.get("css").and_then(Value::as_array).is_some_and(|rules| {
-                rules.iter().all(|rule| {
-                    rule.as_object().is_some_and(|rule| {
-                        rule.get("domains")
-                            .and_then(Value::as_array)
-                            .is_some_and(|domains| domains.iter().all(Value::is_string))
-                            && rule.get("paths").is_none_or(|paths| {
-                                paths
-                                    .as_array()
-                                    .is_some_and(|paths| paths.iter().all(Value::is_string))
-                            })
-                            && rule.get("css").is_some_and(Value::is_string)
+            page.get("css")
+                .and_then(Value::as_array)
+                .is_some_and(|rules| {
+                    rules.iter().all(|rule| {
+                        rule.as_object().is_some_and(|rule| {
+                            rule.get("domains")
+                                .and_then(Value::as_array)
+                                .is_some_and(|domains| domains.iter().all(Value::is_string))
+                                && rule.get("paths").is_none_or(|paths| {
+                                    paths
+                                        .as_array()
+                                        .is_some_and(|paths| paths.iter().all(Value::is_string))
+                                })
+                                && rule.get("css").is_some_and(Value::is_string)
+                        })
                     })
                 })
-            })
         }),
         Some(_) => false,
     };
@@ -332,7 +334,9 @@ impl Manifest {
             }
             None => {
                 if requests_page {
-                    return Err("Разрешение page.css указано, но правила страницы отсутствуют".into());
+                    return Err(
+                        "Разрешение page.css указано, но правила страницы отсутствуют".into(),
+                    );
                 }
             }
         }

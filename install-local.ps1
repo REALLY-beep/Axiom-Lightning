@@ -67,7 +67,8 @@ if ($running.Count -gt 0) {
 $companions = [Collections.Generic.List[string]]::new()
 $rules = Join-Path $repo 'plugins\lightning-adblock.json'
 if (Test-Path -LiteralPath $rules -PathType Leaf) { $companions.Add($rules) }
-foreach ($name in @('README.md', 'AGENT.md', 'ADBLOCK.md', 'UPDATES.md', 'TOOLS.md')) {
+foreach ($name in @('LICENSE', 'README.md', 'AGENT.md', 'ADBLOCK.md', 'UPDATES.md', 'TOOLS.md',
+    'CONTRACT.md', 'SECURITY.md', 'THIRD_PARTY.md', 'DEPENDENCIES.md', 'QA.md', 'ROADMAP.md', 'BUGS.md')) {
     $file = Join-Path $repo $name
     if (Test-Path -LiteralPath $file -PathType Leaf) { $companions.Add($file) }
 }

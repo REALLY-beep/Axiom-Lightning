@@ -356,13 +356,24 @@ fn api_02_examples_css_only_and_01_compatibility() {
     assert!(watch.buttons(1).is_empty());
 
     // 0.2 does not require commands, events, ui or empty collections.
-    let minimal = parse_page(&page_only("css-only", json!(["example.org"]), None, "body{color:red}")).unwrap();
+    let minimal = parse_page(&page_only(
+        "css-only",
+        json!(["example.org"]),
+        None,
+        "body{color:red}",
+    ))
+    .unwrap();
     assert!(minimal.buttons(3).is_empty());
     assert!(minimal.invoke("anything", 3).is_err());
     assert_eq!(minimal.page_css().len(), 1);
 
     // An explicit empty toolbar and commands list is also valid when no UI permissions are requested.
-    let mut explicit_empty = page_only("empty-lists", json!(["example.org"]), None, "body{color:red}");
+    let mut explicit_empty = page_only(
+        "empty-lists",
+        json!(["example.org"]),
+        None,
+        "body{color:red}",
+    );
     explicit_empty["commands"] = json!([]);
     explicit_empty["events"] = json!([]);
     explicit_empty["ui"] = json!({"toolbar": []});
@@ -373,23 +384,41 @@ fn api_02_examples_css_only_and_01_compatibility() {
     relabelled["api_version"] = json!("0.2");
     let upgraded = parse_page(&relabelled).unwrap();
     assert_eq!(upgraded.buttons(4)[0].badge.as_deref(), Some("4"));
-    assert_eq!(upgraded.invoke("show-count", 4).unwrap(), "Вкладок в этом окне — 4");
+    assert_eq!(
+        upgraded.invoke("show-count", 4).unwrap(),
+        "Вкладок в этом окне — 4"
+    );
     assert!(upgraded.page_css().is_empty());
     let original = Manifest::parse(EXAMPLE).unwrap();
-    assert_eq!(original.invoke("show-count", 2).unwrap(), "Вкладок в этом окне — 2");
+    assert_eq!(
+        original.invoke("show-count", 2).unwrap(),
+        "Вкладок в этом окне — 2"
+    );
 
     // 0.2 keeps toolbar commands and may combine them with page.css.
     let mut combined = relabelled.clone();
-    combined["permissions"] = json!(["ui.toolbar", "ui.toast", "ui.badge", "tabs.count", "page.css"]);
+    combined["permissions"] = json!([
+        "ui.toolbar",
+        "ui.toast",
+        "ui.badge",
+        "tabs.count",
+        "page.css"
+    ]);
     combined["page"] = json!({"css": [{"domains": ["example.org"], "css": ".x{display:none}"}]});
     let both = parse_page(&combined).unwrap();
     assert_eq!(both.buttons(9)[0].badge.as_deref(), Some("9"));
     assert_eq!(both.page_css().len(), 1);
 
-    let mut css_and_toast = page_only("css-and-toast", json!(["example.org"]), None, ".x{color:red}");
+    let mut css_and_toast = page_only(
+        "css-and-toast",
+        json!(["example.org"]),
+        None,
+        ".x{color:red}",
+    );
     css_and_toast["permissions"] = json!(["ui.toolbar", "ui.toast", "page.css"]);
     css_and_toast["commands"] = json!([{"id": "ping", "action": "toast", "text": "Готово"}]);
-    css_and_toast["ui"] = json!({"toolbar": [{"command": "ping", "label": "Пинг", "icon": "note"}]});
+    css_and_toast["ui"] =
+        json!({"toolbar": [{"command": "ping", "label": "Пинг", "icon": "note"}]});
     let both = parse_page(&css_and_toast).unwrap();
     assert_eq!(both.buttons(1).len(), 1);
     assert_eq!(both.invoke("ping", 1).unwrap(), "Готово");
@@ -414,7 +443,13 @@ fn api_02_permission_consistency_and_closed_schema() {
         json!(["page.css", "tabs.count"]),
         json!(["page.css", "filesystem"]),
         json!(["page.css", "ui.toolbar", "ui.toast", "ui.badge"]),
-        json!(["page.css", "ui.toolbar", "ui.toast", "tabs.count", "ui.badge"]),
+        json!([
+            "page.css",
+            "ui.toolbar",
+            "ui.toast",
+            "tabs.count",
+            "ui.badge"
+        ]),
     ] {
         let mut plugin = base.clone();
         plugin["permissions"] = permissions.clone();
@@ -457,7 +492,10 @@ fn api_02_permission_consistency_and_closed_schema() {
         let mut plugin = base.clone();
         let (parent, key) = pointer.rsplit_once('/').unwrap();
         if pointer.starts_with("/page/css/0/") {
-            plugin["page"]["css"][0].as_object_mut().unwrap().insert(key.into(), value);
+            plugin["page"]["css"][0]
+                .as_object_mut()
+                .unwrap()
+                .insert(key.into(), value);
         } else {
             let target = plugin.pointer_mut(parent).unwrap();
             target.as_object_mut().unwrap().insert(key.into(), value);
@@ -467,10 +505,16 @@ fn api_02_permission_consistency_and_closed_schema() {
 
     // Missing or mistyped rule fields.
     let mut plugin = base.clone();
-    plugin["page"]["css"][0].as_object_mut().unwrap().remove("domains");
+    plugin["page"]["css"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("domains");
     assert!(parse_page(&plugin).is_err());
     let mut plugin = base.clone();
-    plugin["page"]["css"][0].as_object_mut().unwrap().remove("css");
+    plugin["page"]["css"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("css");
     assert!(parse_page(&plugin).is_err());
     for (field, bad) in [
         ("domains", json!("example.org")),
@@ -565,7 +609,13 @@ fn api_02_permission_consistency_and_closed_schema() {
     old["page"] = json!(null);
     assert!(parse_page(&old).is_err());
     let mut old = counter();
-    old["permissions"] = json!(["ui.toolbar", "ui.toast", "ui.badge", "tabs.count", "page.css"]);
+    old["permissions"] = json!([
+        "ui.toolbar",
+        "ui.toast",
+        "ui.badge",
+        "tabs.count",
+        "page.css"
+    ]);
     assert!(parse_page(&old).is_err());
     let mut old = counter();
     old["permissions"] = json!(["ui.toolbar", "ui.toast", "page.css"]);
@@ -642,9 +692,22 @@ fn api_02_domain_path_and_size_limits() {
         );
     }
 
-    for path in ["/", "/watch", "/watch/", "/feed/subscriptions", "/a%20b", "/~user"] {
+    for path in [
+        "/",
+        "/watch",
+        "/watch/",
+        "/feed/subscriptions",
+        "/a%20b",
+        "/~user",
+    ] {
         assert!(
-            parse_page(&page_only("path-ok", json!(["example.org"]), Some(json!([path])), ".x{}")).is_ok(),
+            parse_page(&page_only(
+                "path-ok",
+                json!(["example.org"]),
+                Some(json!([path])),
+                ".x{}"
+            ))
+            .is_ok(),
             "{path}"
         );
     }
@@ -663,7 +726,13 @@ fn api_02_domain_path_and_size_limits() {
         too_long_path.as_str(),
     ] {
         assert!(
-            parse_page(&page_only("path-bad", json!(["example.org"]), Some(json!([bad])), ".x{}")).is_err(),
+            parse_page(&page_only(
+                "path-bad",
+                json!(["example.org"]),
+                Some(json!([bad])),
+                ".x{}"
+            ))
+            .is_err(),
             "{bad:?}"
         );
     }
@@ -678,7 +747,9 @@ fn api_02_domain_path_and_size_limits() {
     plugin["page"]["css"] = json!(sixteen);
     assert!(parse_page(&plugin).is_err());
 
-    let names = |count: usize| -> Value { domains((0..count).map(|i| format!("d{i}.example.org")).collect()) };
+    let names = |count: usize| -> Value {
+        domains((0..count).map(|i| format!("d{i}.example.org")).collect())
+    };
     let mut plugin = page_only("domains", names(16), None, ".x{}");
     assert!(parse_page(&plugin).is_ok());
     plugin["page"]["css"][0]["domains"] = names(17);
@@ -686,7 +757,8 @@ fn api_02_domain_path_and_size_limits() {
     plugin["page"]["css"][0]["domains"] = json!([]);
     assert!(parse_page(&plugin).is_err());
 
-    let paths = |count: usize| -> Value { json!((0..count).map(|i| format!("/p{i}")).collect::<Vec<_>>()) };
+    let paths =
+        |count: usize| -> Value { json!((0..count).map(|i| format!("/p{i}")).collect::<Vec<_>>()) };
     let mut plugin = page_only("paths", json!(["example.org"]), Some(paths(16)), ".x{}");
     assert!(parse_page(&plugin).is_ok());
     plugin["page"]["css"][0]["paths"] = paths(17);
@@ -695,7 +767,13 @@ fn api_02_domain_path_and_size_limits() {
     // CSS byte limit: exactly 32 KiB passes, one extra byte fails.
     let css_limit = format!("{}{}", "a{color:red}".repeat(2730), " ".repeat(8));
     assert_eq!(css_limit.len(), 32 * 1024);
-    let ok = parse_page(&page_only("css-size", json!(["example.org"]), None, &css_limit)).unwrap();
+    let ok = parse_page(&page_only(
+        "css-size",
+        json!(["example.org"]),
+        None,
+        &css_limit,
+    ))
+    .unwrap();
     assert_eq!(ok.page_css()[0].css.len(), 32 * 1024);
     let over = format!("{css_limit} ");
     assert!(parse_page(&page_only("css-size", json!(["example.org"]), None, &over)).is_err());
@@ -811,6 +889,17 @@ fn host_and_path_matching_rules() {
     assert!(!page_css::host_matches("youtube.com", "www.youtube.com"));
     assert!(page_css::host_matches("www.youtube.com", "www.youtube.com"));
     assert!(!page_css::host_matches("youtube.com", ""));
+    for host in [
+        "lightning.localhost",
+        "LIGHTNING.LOCALHOST.",
+        "sub.lightning.localhost",
+    ] {
+        assert!(
+            !page_css::host_matches(host, "lightning.localhost"),
+            "{host}"
+        );
+        assert!(!page_css::host_matches(host, "localhost"), "{host}");
+    }
 
     for (prefix, path, expected) in [
         ("/watch", "/watch", true),
@@ -832,7 +921,11 @@ fn host_and_path_matching_rules() {
         ("/feed/subscriptions", "/feed/subscription", false),
         ("/a b", "/a b", true),
     ] {
-        assert_eq!(page_css::path_matches(prefix, path), expected, "{prefix} vs {path}");
+        assert_eq!(
+            page_css::path_matches(prefix, path),
+            expected,
+            "{prefix} vs {path}"
+        );
     }
 
     let snapshot = page_snapshot(&page_only(
@@ -848,7 +941,11 @@ fn host_and_path_matching_rules() {
         "https://m.youtube.com/watch/extra",
         "https://YouTube.COM/watch?list=PL1",
     ] {
-        assert_eq!(snapshot.css_for(&Url::parse(good).unwrap()), ".watch{color:red}", "{good}");
+        assert_eq!(
+            snapshot.css_for(&Url::parse(good).unwrap()),
+            ".watch{color:red}",
+            "{good}"
+        );
     }
     for bad in [
         "https://www.youtube.com/watcher",
@@ -909,7 +1006,14 @@ fn css_assembly_script_shape_and_json_escaping() {
     ] {
         assert!(script.contains(token), "{token}");
     }
-    for forbidden in ["window.chrome", "postMessage", "ipc", "fetch(", "XMLHttpRequest", "eval("] {
+    for forbidden in [
+        "window.chrome",
+        "postMessage",
+        "ipc",
+        "fetch(",
+        "XMLHttpRequest",
+        "eval(",
+    ] {
         assert!(!script.contains(forbidden), "{forbidden}");
     }
     // serde_json escapes quotes, backslashes, newlines and non-ASCII safely.
@@ -975,7 +1079,17 @@ fn page_css_registry_install_enable_disable_unload_remove() {
     assert_eq!(view.version, "1.0.0");
     assert_eq!(view.permissions, vec!["page.css"]);
     assert!(!view.enabled && !view.loaded && view.error.is_none() && view.buttons.is_empty());
-    assert!(registry.apply(Request::Invoke { id: SHORTS_ID.into(), command: "x".into() }, 1).is_err());
+    assert!(
+        registry
+            .apply(
+                Request::Invoke {
+                    id: SHORTS_ID.into(),
+                    command: "x".into()
+                },
+                1
+            )
+            .is_err()
+    );
 
     // Consent must list exactly page.css.
     for grants in [
@@ -1014,9 +1128,21 @@ fn page_css_registry_install_enable_disable_unload_remove() {
     assert!(css.contains("ytd-reel-item-renderer"));
     assert!(css.contains("a[href^=\"/shorts/\"]"));
     assert!(css.contains("display: none !important"));
-    assert!(!snapshot.css_for(&Url::parse("https://example.org/").unwrap()).contains("ytd-"));
-    assert!(!snapshot.css_for(&Url::parse("https://notyoutube.com/").unwrap()).contains("ytd-"));
-    assert!(snapshot.css_for(&Url::parse("https://m.youtube.com/watch?v=1").unwrap()).contains("ytd-"));
+    assert!(
+        !snapshot
+            .css_for(&Url::parse("https://example.org/").unwrap())
+            .contains("ytd-")
+    );
+    assert!(
+        !snapshot
+            .css_for(&Url::parse("https://notyoutube.com/").unwrap())
+            .contains("ytd-")
+    );
+    assert!(
+        snapshot
+            .css_for(&Url::parse("https://m.youtube.com/watch?v=1").unwrap())
+            .contains("ytd-")
+    );
 
     let on_youtube = snapshot.script_for(&Url::parse("https://www.youtube.com/").unwrap());
     assert!(on_youtube.contains("Symbol.for('lightning.page-css')"));
@@ -1034,7 +1160,14 @@ fn page_css_registry_install_enable_disable_unload_remove() {
     assert_eq!(registry.page_css().css_for(&yt), css);
 
     // Unload hides rules until re-enabled; enable reloads them.
-    registry.apply(Request::Unload { id: SHORTS_ID.into() }, 1).unwrap();
+    registry
+        .apply(
+            Request::Unload {
+                id: SHORTS_ID.into(),
+            },
+            1,
+        )
+        .unwrap();
     assert!(!registry.has_page_css());
     assert!(registry.page_css().is_empty());
     let view = &registry.views(1)[0];
@@ -1046,7 +1179,14 @@ fn page_css_registry_install_enable_disable_unload_remove() {
     assert!(registry.has_page_css());
 
     // Disable revokes rules and never reads the manifest file again.
-    registry.apply(Request::Disable { id: SHORTS_ID.into() }, 1).unwrap();
+    registry
+        .apply(
+            Request::Disable {
+                id: SHORTS_ID.into(),
+            },
+            1,
+        )
+        .unwrap();
     assert!(!registry.has_page_css());
     assert!(registry.page_css().is_empty());
     fs::remove_file(dir.path().join("plugins/plugin-hide-youtube-shorts.json")).unwrap();
@@ -1058,7 +1198,14 @@ fn page_css_registry_install_enable_disable_unload_remove() {
     assert!(!registry.has_page_css());
 
     // Remove deletes metadata and leaves nothing behind.
-    registry.apply(Request::Remove { id: SHORTS_ID.into() }, 1).unwrap();
+    registry
+        .apply(
+            Request::Remove {
+                id: SHORTS_ID.into(),
+            },
+            1,
+        )
+        .unwrap();
     assert!(registry.views(1).is_empty());
     assert!(Registry::open(dir.path()).views(1).is_empty());
 }
@@ -1081,7 +1228,12 @@ fn tampered_or_broken_css_plugins_contribute_nothing() {
     };
     registry.apply(enable(), 1).unwrap();
     let watch = Url::parse("https://www.youtube.com/watch?v=1").unwrap();
-    assert!(registry.page_css().css_for(&watch).contains("Режим просмотра"));
+    assert!(
+        registry
+            .page_css()
+            .css_for(&watch)
+            .contains("Режим просмотра")
+    );
 
     // A changed file fails the digest check on restart and contributes no CSS,
     // even though the catalog still lists the plugin and its permissions.
@@ -1118,17 +1270,26 @@ fn page_css_path_scoped_example_and_multiple_plugins_are_deterministic() {
     registry.apply(install(), 1).unwrap();
     registry.apply(enable(), 1).unwrap();
     assert!(registry.page_css().is_empty());
-    assert_eq!(registry.apply(invoke(), 3).unwrap().as_deref(), Some("Вкладок в этом окне — 3"));
+    assert_eq!(
+        registry.apply(invoke(), 3).unwrap().as_deref(),
+        Some("Вкладок в этом окне — 3")
+    );
 
     registry
-        .apply(Request::Install { manifest: WATCH.into() }, 1)
+        .apply(
+            Request::Install {
+                manifest: WATCH.into(),
+            },
+            1,
+        )
         .unwrap();
     let enable_watch = || Request::Enable {
         id: WATCH_ID.into(),
         grants: vec!["page.css".into()],
     };
     registry.apply(enable_watch(), 1).unwrap();
-    let css_for = |registry: &Registry, url: &str| registry.page_css().css_for(&Url::parse(url).unwrap());
+    let css_for =
+        |registry: &Registry, url: &str| registry.page_css().css_for(&Url::parse(url).unwrap());
     for matching in [
         "https://youtube.com/watch?v=abc",
         "https://www.youtube.com/watch/extra",
@@ -1151,21 +1312,45 @@ fn page_css_path_scoped_example_and_multiple_plugins_are_deterministic() {
     }
     // The page script carries host-matching rules so SPA navigation from / to
     // /watch applies them; other hosts receive an empty payload.
-    let home_script = registry.page_css().script_for(&Url::parse("https://youtube.com/").unwrap());
+    let home_script = registry
+        .page_css()
+        .script_for(&Url::parse("https://youtube.com/").unwrap());
     assert!(home_script.contains("Режим просмотра"));
     assert!(home_script.contains("\"p\":[\"/watch\"]"));
-    let foreign_script = registry.page_css().script_for(&Url::parse("https://example.org/").unwrap());
+    let foreign_script = registry
+        .page_css()
+        .script_for(&Url::parse("https://example.org/").unwrap());
     assert!(!foreign_script.contains("Режим просмотра"));
     assert!(foreign_script.ends_with("([])"));
 
     // Deterministic concatenation in install order across plugins.
-    let zeta = page_only("zeta-style", json!(["example.org"]), None, ".zeta{color:red}");
-    let alpha = page_only("alpha-style", json!(["example.org"]), None, ".alpha{color:blue}");
+    let zeta = page_only(
+        "zeta-style",
+        json!(["example.org"]),
+        None,
+        ".zeta{color:red}",
+    );
+    let alpha = page_only(
+        "alpha-style",
+        json!(["example.org"]),
+        None,
+        ".alpha{color:blue}",
+    );
     registry
-        .apply(Request::Install { manifest: zeta.to_string() }, 1)
+        .apply(
+            Request::Install {
+                manifest: zeta.to_string(),
+            },
+            1,
+        )
         .unwrap();
     registry
-        .apply(Request::Install { manifest: alpha.to_string() }, 1)
+        .apply(
+            Request::Install {
+                manifest: alpha.to_string(),
+            },
+            1,
+        )
         .unwrap();
     for id in ["zeta-style", "alpha-style"] {
         registry
@@ -1179,7 +1364,10 @@ fn page_css_path_scoped_example_and_multiple_plugins_are_deterministic() {
             .unwrap();
     }
     let target = "https://sub.example.org/page";
-    assert_eq!(css_for(&registry, target), ".zeta{color:red}\n.alpha{color:blue}");
+    assert_eq!(
+        css_for(&registry, target),
+        ".zeta{color:red}\n.alpha{color:blue}"
+    );
     let script = registry.page_css().script_for(&Url::parse(target).unwrap());
     let zeta_at = script.find(".zeta{color:red}").unwrap();
     let alpha_at = script.find(".alpha{color:blue}").unwrap();
@@ -1192,22 +1380,43 @@ fn page_css_path_scoped_example_and_multiple_plugins_are_deterministic() {
     let snapshot = registry.page_css();
     let reopened = Registry::open(dir.path());
     assert_eq!(reopened.page_css(), snapshot);
-    assert_eq!(css_for(&reopened, target), ".zeta{color:red}\n.alpha{color:blue}");
+    assert_eq!(
+        css_for(&reopened, target),
+        ".zeta{color:red}\n.alpha{color:blue}"
+    );
 
     // Disabling only zeta leaves alpha and the 0.1 plugin intact.
     registry
-        .apply(Request::Disable { id: "zeta-style".into() }, 1)
+        .apply(
+            Request::Disable {
+                id: "zeta-style".into(),
+            },
+            1,
+        )
         .unwrap();
     assert_eq!(css_for(&registry, target), ".alpha{color:blue}");
-    assert_eq!(registry.apply(invoke(), 2).unwrap().as_deref(), Some("Вкладок в этом окне — 2"));
+    assert_eq!(
+        registry.apply(invoke(), 2).unwrap().as_deref(),
+        Some("Вкладок в этом окне — 2")
+    );
     // Unloading alpha leaves only watch rules; unloading watch empties the snapshot.
     registry
-        .apply(Request::Unload { id: "alpha-style".into() }, 1)
+        .apply(
+            Request::Unload {
+                id: "alpha-style".into(),
+            },
+            1,
+        )
         .unwrap();
     assert!(css_for(&registry, "https://example.org/").is_empty());
     assert!(registry.has_page_css());
     registry
-        .apply(Request::Remove { id: WATCH_ID.into() }, 1)
+        .apply(
+            Request::Remove {
+                id: WATCH_ID.into(),
+            },
+            1,
+        )
         .unwrap();
     assert!(!registry.has_page_css());
     assert!(registry.page_css().is_empty());
@@ -1222,7 +1431,12 @@ fn large_02_manifest_installs_and_reloads_while_size_limits_hold() {
     let manifest = page_only("big-style", json!(["big.example"]), None, &large_css).to_string();
     assert!(manifest.len() > 16 * 1024 && manifest.len() < 64 * 1024);
     registry
-        .apply(Request::Install { manifest: manifest.clone() }, 1)
+        .apply(
+            Request::Install {
+                manifest: manifest.clone(),
+            },
+            1,
+        )
         .unwrap();
     registry
         .apply(
@@ -1243,7 +1457,12 @@ fn large_02_manifest_installs_and_reloads_while_size_limits_hold() {
     // A 0.2 manifest beyond 64 KiB is rejected at install and writes nothing.
     let oversized = format!("{manifest}{}", " ".repeat(64 * 1024));
     let err = registry
-        .apply(Request::Install { manifest: oversized }, 1)
+        .apply(
+            Request::Install {
+                manifest: oversized,
+            },
+            1,
+        )
         .unwrap_err();
     assert!(err.contains("64"));
     assert_eq!(registry.views(1).len(), 1);
@@ -1254,6 +1473,15 @@ fn large_02_manifest_installs_and_reloads_while_size_limits_hold() {
 
     // 0.1 manifests keep their 16 KiB ceiling and cannot be installed through 0.2 rules.
     let padded_01 = format!("{EXAMPLE}{}", " ".repeat(16 * 1024));
-    assert!(registry.apply(Request::Install { manifest: padded_01 }, 1).is_err());
+    assert!(
+        registry
+            .apply(
+                Request::Install {
+                    manifest: padded_01
+                },
+                1
+            )
+            .is_err()
+    );
     assert_eq!(registry.views(1).len(), 1);
 }

@@ -5,9 +5,12 @@ param([string]$Destination = (Join-Path $PSScriptRoot 'dist'))
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $exe = Get-Item -LiteralPath 'target/release/axiom-lightning.exe'
-$version = $exe.VersionInfo.ProductVersion
-if ($version -notmatch '^0\.2\.2(?:\.0)?$' -or $exe.VersionInfo.ProductName -ne 'Axiom Lightning') {
-    throw "Unexpected product or release version ($version)"
+$cargo = Get-Content -LiteralPath 'Cargo.toml' -TotalCount 8
+$match = @($cargo | Select-String -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)"$')
+if ($match.Count -ne 1) { throw 'Cannot read the package version from Cargo.toml' }
+$version = $match[0].Matches[0].Groups[1].Value
+if ($exe.VersionInfo.ProductVersion -notin @($version, "$version.0") -or $exe.VersionInfo.ProductName -ne 'Axiom Lightning') {
+    throw "Unexpected product or release version ($($exe.VersionInfo.ProductVersion)); expected $version"
 }
 $payload = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe.FullName))
 $withAdblock = $payload.Contains('plugins/lightning-adblock.json')
@@ -27,13 +30,13 @@ $crates = @($tree | Where-Object { $_ -notmatch '^axiom-lightning ' } | ForEach-
 if ($crates -match '^(adblock|argon2|aes|rusqlite|zip|ring) v') { throw 'Optional dependencies found in Core' }
 $stage = Join-Path $PSScriptRoot "target/package-$([Guid]::NewGuid().ToString('N'))"
 $bundle = New-Item -ItemType Directory -Path "$stage/Axiom-Lightning"
-$null = New-Item -ItemType Directory -Path "$bundle/licenses","$bundle/sdk"
-Copy-Item -LiteralPath $exe.FullName,'LICENSE','README.md','AGENT.md','THIRD_PARTY.md','SECURITY.md','TOOLS.md','ADBLOCK.md','DEPENDENCIES.md','QA.md','CONTRACT.md','UPDATES.md' -Destination $bundle
+$null = New-Item -ItemType Directory -Path "$bundle/licenses"
+Copy-Item -LiteralPath $exe.FullName,'LICENSE','README.md','AGENT.md','THIRD_PARTY.md','SECURITY.md','TOOLS.md','ADBLOCK.md','DEPENDENCIES.md','QA.md','CONTRACT.md','UPDATES.md','ROADMAP.md','BUGS.md' -Destination $bundle
 if ($withAdblock) {
     $null = New-Item -ItemType Directory -Path "$bundle/plugins"
     Copy-Item -LiteralPath $rules -Destination "$bundle/plugins"
 }
-Get-ChildItem -LiteralPath 'sdk' -File | Copy-Item -Destination "$bundle/sdk"
+Copy-Item -LiteralPath 'sdk' -Destination $bundle -Recurse
 $crates | Set-Content -LiteralPath "$bundle/licenses/DEPENDENCIES.txt" -Encoding utf8NoBOM
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
 foreach ($crate in $crates) {
@@ -49,7 +52,7 @@ foreach ($crate in $crates) {
     }
 }
 $null = New-Item -ItemType Directory -Path $Destination -Force
-$stem = 'Axiom-Lightning-Core-0.2.2'
+$stem = "Axiom-Lightning-Core-$version"
 if ($withAdblock) {
     $null = New-Item -ItemType Directory -Path "$Destination/plugins" -Force
     Copy-Item -LiteralPath $rules -Destination "$Destination/plugins" -Force
@@ -62,7 +65,7 @@ Copy-Item -LiteralPath "$stage/app.zip" -Destination $archive -Force
 $src = New-Item -ItemType Directory -Path "$stage/lightning"
 $null = New-Item -ItemType Directory -Path "$src/plugins"
 Copy-Item -LiteralPath $rules -Destination "$src/plugins"
-foreach ($item in '.cargo','Cargo.toml','Cargo.lock','build.rs','src','sdk','ui','tests','installer','LICENSE','README.md','AGENT.md','THIRD_PARTY.md','SECURITY.md','CONTRACT.md','UPDATES.md','sign-release.ps1','package.ps1','TOOLS.md','ADBLOCK.md','DEPENDENCIES.md','QA.md','.gitignore') {
+foreach ($item in '.cargo','Cargo.toml','Cargo.lock','build.rs','src','sdk','ui','tests','installer','LICENSE','README.md','AGENT.md','THIRD_PARTY.md','SECURITY.md','CONTRACT.md','UPDATES.md','ROADMAP.md','BUGS.md','sign-release.ps1','package.ps1','install-local.ps1','TOOLS.md','ADBLOCK.md','DEPENDENCIES.md','QA.md','.gitignore') {
     Copy-Item -LiteralPath $item -Destination $src -Recurse
 }
 foreach ($folder in 'qa','bench') {

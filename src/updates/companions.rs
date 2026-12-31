@@ -37,6 +37,16 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         "tab-counter.json",
         include_bytes!("../../sdk/tab-counter.json"),
     ),
+    (
+        "sdk/examples",
+        "hide-youtube-shorts.json",
+        include_bytes!("../../sdk/examples/hide-youtube-shorts.json"),
+    ),
+    (
+        "sdk/examples",
+        "watch-takeover.json",
+        include_bytes!("../../sdk/examples/watch-takeover.json"),
+    ),
 ];
 
 fn directory(path: &Path) -> Result<()> {
@@ -48,14 +58,26 @@ fn directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn sync_one(root: &Path, dir: &str, name: &str, data: &[u8]) -> Result<()> {
-    let folder = root.join(dir);
-    if let Err(e) = fs::create_dir(&folder)
-        && e.kind() != io::ErrorKind::AlreadyExists
-    {
-        return Err(e.into());
+fn folder(root: &Path, dir: &str) -> Result<std::path::PathBuf> {
+    let mut folder = root.to_owned();
+    for part in dir.split('/') {
+        ensure!(
+            !part.is_empty() && part != "." && part != "..",
+            "Некорректный путь комплекта"
+        );
+        folder.push(part);
+        if let Err(e) = fs::create_dir(&folder)
+            && e.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(e.into());
+        }
+        directory(&folder)?;
     }
-    directory(&folder)?;
+    Ok(folder)
+}
+
+fn sync_one(root: &Path, dir: &str, name: &str, data: &[u8]) -> Result<()> {
+    let folder = folder(root, dir)?;
     let target = folder.join(name);
     match target.symlink_metadata() {
         Ok(meta) => {
