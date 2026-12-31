@@ -11,10 +11,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum AccessMode {
+    Read,
+    Confirm,
+    Auto,
+}
+
 #[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
     enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<AccessMode>,
     origins: Vec<String>,
     interact: bool,
     capture: bool,
@@ -26,6 +36,7 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             enabled: false,
+            mode: None,
             origins: vec![],
             interact: false,
             capture: false,
@@ -37,6 +48,20 @@ impl Default for Policy {
 }
 impl Policy {
     fn normalize(mut self) -> Result<Self> {
+        if let Some(mode) = self.mode {
+            // Old policies retain their explicit origins. New policies never
+            // inherit a list or a set of capabilities supplied by a client.
+            ensure!(
+                self.origins.is_empty(),
+                "Режим доступа требует подтверждения сайтов"
+            );
+            self.interact = mode != AccessMode::Read;
+            self.capture = self.interact;
+            self.downloads = self.interact;
+            self.confirm = mode != AccessMode::Auto;
+            self.pilot = cfg!(feature = "skydive");
+            return Ok(self);
+        }
         ensure!(self.origins.len() <= 32, "Допускается до 32 адресов");
         for item in &mut self.origins {
             let u = url::Url::parse(item.trim()).context("Укажите адрес сайта с https://")?;
@@ -67,6 +92,27 @@ impl Policy {
         );
         Ok(self)
     }
+    // Only an explicit open command can ask for an origin. Redirects and
+    // subresources still go through allows(), with no permission dialogs.
+    fn request_origin(&self, raw: &str) -> Result<String> {
+        ensure!(
+            self.enabled && self.mode.is_some() && crate::security::valid_url(raw),
+            "Origin not allowed"
+        );
+        let origin = url::Url::parse(raw)?.origin().ascii_serialization();
+        ensure!(
+            origin.len() <= 256 && origin.starts_with("https://"),
+            "Use a public HTTPS site"
+        );
+        let validated = Self {
+            origins: vec![origin.clone()],
+            ..Default::default()
+        }
+        .normalize()?;
+        ensure!(validated.origins == [origin.as_str()], "Invalid origin");
+        Ok(origin)
+    }
+
     fn allows(&self, raw: &str) -> bool {
         self.enabled
             && crate::security::valid_url(raw)
@@ -248,6 +294,46 @@ mod tests {
         assert!(p.allows("http://127.0.0.1:9123/demo"));
         assert!(!p.allows("http://127.0.0.1:9124/demo"));
     }
+    #[test]
+    fn presets_are_derived_and_never_grant_origins() {
+        for (mode, interact, confirm) in [
+            ("read", false, true),
+            ("confirm", true, true),
+            ("auto", true, false),
+        ] {
+            let p: Policy = serde_json::from_value(
+                json!({"enabled":true,"mode":mode,"capture":true,"confirm":false}),
+            )
+            .unwrap();
+            let p = p.normalize().unwrap();
+            assert_eq!(
+                (p.interact, p.capture, p.downloads, p.confirm),
+                (interact, interact, interact, confirm)
+            );
+            assert!(!p.allows("https://example.org"));
+            assert_eq!(
+                p.request_origin("https://example.org/a?b").unwrap(),
+                "https://example.org"
+            );
+            for bad in [
+                "http://example.org",
+                "file:///a",
+                "https://user@site.org",
+                "https://lightning.localhost",
+            ] {
+                assert!(p.request_origin(bad).is_err());
+            }
+            assert!(
+                Policy {
+                    origins: vec!["https://example.org".to_owned()],
+                    ..p
+                }
+                .normalize()
+                .is_err()
+            );
+        }
+    }
+
     #[test]
     fn scope_is_an_exact_origin() {
         let policy = Policy {

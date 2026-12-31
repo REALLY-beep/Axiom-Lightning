@@ -3,7 +3,9 @@
 
 mod agent;
 mod browser;
+mod chooser;
 mod desktop;
+mod favicon;
 mod ipc;
 mod library;
 mod overlay;
@@ -57,14 +59,19 @@ fn run() -> Result<()> {
     if updates::install::run_if_helper()? {
         return Ok(());
     }
-    let profile = Profile::resolve()?;
-    let session = profile.load()?;
     let urls: Vec<_> = std::env::args_os()
         .skip(1)
         .filter_map(|s| s.into_string().ok())
         .filter(|s| security::valid_url(s))
         .collect();
-    let event_loop = EventLoopBuilder::with_user_event().build();
+    let mut event_loop = EventLoopBuilder::with_user_event().build();
+    let Some(selection) = library::selection(&mut event_loop, &urls)? else {
+        return Ok(());
+    };
+    let Some(profile) = Profile::resolve(selection, &urls)? else {
+        return Ok(());
+    };
+    let session = profile.load()?;
     let mut browser = Browser::new(
         &event_loop,
         event_loop.create_proxy(),
@@ -107,6 +114,7 @@ fn run() -> Result<()> {
                 msg,
                 Message::Shell(
                     Command::Layout { .. }
+                        | Command::AgentStatus
                         | Command::AiStatus
                         | Command::AiTab { .. }
                         | Command::Core { .. }
@@ -115,6 +123,7 @@ fn run() -> Result<()> {
                         | Command::Plugin { .. }
                 ) | Message::Ai(_)
                     | Message::Download(..)
+                    | Message::Favicon(..)
                     | Message::Notice(_)
                     | Message::DismissPopup
             );

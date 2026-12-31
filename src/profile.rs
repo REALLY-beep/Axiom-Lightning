@@ -22,12 +22,27 @@ pub struct Profile {
 }
 
 impl Profile {
-    pub fn resolve() -> Result<Self> {
-        let (path, name, private) = crate::library::selection()?;
-        let mut p = Self::open(path)?;
-        p.name = name;
-        p.private = private;
-        Ok(p)
+    pub fn resolve(
+        (path, name, private): (PathBuf, String, bool),
+        urls: &[String],
+    ) -> Result<Option<Self>> {
+        // A simultaneous first launch may still be creating its first window.
+        // Retry the lock too, in case that process exits before it becomes ready.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+        loop {
+            if let Some(mut profile) = Self::try_open(path.clone())? {
+                profile.name = name;
+                profile.private = private;
+                return Ok(Some(profile));
+            }
+            if !private && crate::desktop::activate(&path, urls)? {
+                return Ok(None);
+            }
+            if private || std::time::Instant::now() >= deadline {
+                bail!("Профиль занят. Дождитесь ответа другого окна Lightning.");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
     }
 
     pub fn location() -> Result<PathBuf> {
@@ -39,7 +54,7 @@ impl Profile {
         Ok(root)
     }
 
-    fn open(root: PathBuf) -> Result<Self> {
+    fn try_open(root: PathBuf) -> Result<Option<Self>> {
         fs::create_dir_all(&root).context("Не удалось создать папку профиля")?;
         let file = OpenOptions::new()
             .read(true)
@@ -49,9 +64,7 @@ impl Profile {
             .open(root.join("instance.lock"))?;
         match file.try_lock() {
             Ok(()) => (),
-            Err(TryLockError::WouldBlock) => bail!(
-                "Этот профиль Axiom Lightning уже открыт. Откройте ссылки в действующем окне или закройте его перед повторным запуском."
-            ),
+            Err(TryLockError::WouldBlock) => return Ok(None),
             Err(TryLockError::Error(err)) => return Err(err.into()),
         }
         let profile = Self {
@@ -61,11 +74,13 @@ impl Profile {
             name: "Default".into(),
         };
         profile.clear_ready();
-        Ok(profile)
+        Ok(Some(profile))
     }
 
     pub fn ready(&self) -> Result<()> {
-        let info = serde_json::json!({"pid":std::process::id(), "ready":true});
+        let info = serde_json::json!({
+            "pid":std::process::id(), "ready":true, "launch":crate::desktop::launch_key()?
+        });
         write_json(&self.root.join("instance.json"), &info)
     }
 
@@ -162,6 +177,7 @@ pub enum Section {
     #[default]
     Appearance,
     Search,
+    Security,
     Plugins,
     Updates,
 }
@@ -265,10 +281,19 @@ mod tests {
     #[test]
     fn profile_is_exclusive_and_keeps_its_session() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let p = Profile::open(dir.path().into())?;
-        assert!(Profile::open(dir.path().into()).is_err());
+        let metadata = dir.path().join("instance.json");
+        // Simulate a crash that left a ready record after releasing the lock.
+        fs::write(
+            &metadata,
+            br#"{"pid":1,"ready":true,"launch":"00000000000000000000000000000000"}"#,
+        )?;
+        let p = Profile::try_open(dir.path().into())?.unwrap();
+        assert!(!metadata.exists());
+        assert!(Profile::try_open(dir.path().into())?.is_none());
         p.ready()?;
-        assert!(dir.path().join("instance.json").is_file());
+        assert!(metadata.is_file());
+        assert!(Profile::try_open(dir.path().into())?.is_none());
+        assert!(metadata.is_file());
         p.clear_ready();
         let mut session = Session {
             layout: Layout::Rail,
@@ -299,7 +324,7 @@ mod tests {
         p.save(&session)?;
         p.save(&session)?;
         drop(p);
-        let reopened = Profile::open(dir.path().into())?.load()?;
+        let reopened = Profile::try_open(dir.path().into())?.unwrap().load()?;
         assert_eq!(reopened.theme, Theme::Light);
         assert_eq!(reopened.layout, Layout::Rail);
         assert_eq!(reopened.search, session.search);
@@ -366,7 +391,7 @@ mod tests {
     #[test]
     fn damaged_json_is_preserved() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let p = Profile::open(dir.path().into())?;
+        let p = Profile::try_open(dir.path().into())?.unwrap();
         fs::write(p.root.join("session.json"), b"{bad")?;
         assert!(p.load()?.tabs.is_empty());
         assert_eq!(fs::read(p.root.join("session.json.bad"))?, b"{bad");

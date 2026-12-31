@@ -4,8 +4,8 @@ param([Parameter(Mandatory)][string]$Destination)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $dest = (Get-Item -LiteralPath $Destination).FullName
-$msi = (Get-Item -LiteralPath "$dest/Axiom-Lightning-Setup-0.2.0-x64.msi").FullName
-$zip = (Get-Item -LiteralPath "$dest/Axiom-Lightning-Core-0.2.0-win-x64.zip").FullName
+$msi = (Get-Item -LiteralPath "$dest/Axiom-Lightning-Setup-0.2.1-x64.msi").FullName
+$zip = (Get-Item -LiteralPath "$dest/Axiom-Lightning-Core-0.2.1-win-x64.zip").FullName
 $stage = (New-Item -ItemType Directory -Path "$root/target/test-msi-$([guid]::NewGuid().ToString('N'))").FullName
 $admin = Join-Path $stage 'image'
 $arguments = '/a "{0}" /qn /norestart TARGETDIR="{1}" /L*v "{2}"' -f $msi,$admin,"$stage/test.log"

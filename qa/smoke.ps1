@@ -117,8 +117,19 @@ function Navigate([int]$id) {
     [LightningQaInput]::Focus($script:handle, $script:browser.Id)
     # UIA SetFocus alone may leave the keyboard with the page's native HWND.
     if (!(Get-Command MenuClientBounds -ErrorAction SilentlyContinue)) { . "$PSScriptRoot/menu.ps1" }
-    $bounds = MenuClientBounds $address
-    [LightningQaMenuBounds]::ClickClientPoint($script:handle, ($bounds.Left + $bounds.Width / 2), ($bounds.Top + $bounds.Height / 2))
+    $null = Await 'address in the foreground fixture window' {
+        if (![LightningQaInput]::IsForeground($script:handle)) {
+            [LightningQaInput]::Focus($script:handle, $script:browser.Id)
+            return
+        }
+        $bounds = MenuClientBounds $address
+        try {
+            [LightningQaMenuBounds]::ClickClientPoint($script:handle, ($bounds.Left + $bounds.Width / 2), ($bounds.Top + $bounds.Height / 2))
+            return $true
+        } catch [System.Management.Automation.MethodInvocationException] {
+            if ($_.Exception.InnerException.Message -notmatch 'outside the foreground test window') { throw }
+        }
+    }
     $hasFocus = {
         [LightningQaInput]::IsForeground($script:handle) -and
         [System.Windows.Automation.AutomationElement]::FocusedElement.Current.AutomationId -eq 'address'

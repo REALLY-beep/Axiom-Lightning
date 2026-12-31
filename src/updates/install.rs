@@ -346,6 +346,8 @@ pub fn run_if_helper() -> Result<bool> {
             && crate::library::valid_id(&id)
         {
             restart.args(["--profile-id", &id]);
+        } else {
+            restart.arg("--profile-default");
         }
         restart
             .env_remove(RESTART_ID)

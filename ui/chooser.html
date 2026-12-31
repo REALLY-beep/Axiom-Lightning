@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Axiom Lightning · Выбор профиля</title>
+  <link rel="stylesheet" href="./chooser.css">
+  <script src="./chooser.js" defer></script>
+</head>
+<body>
+  <header id="titlebar">
+    <div class="brand" aria-label="Axiom Lightning">
+      <svg viewBox="0 0 68 40" aria-hidden="true">
+        <g stroke="#929398" stroke-width="3" fill="none">
+          <path d="M16 3a18 18 0 0 0 0 34M22 3a18 18 0 0 0 0 34M28 3a18 18 0 0 0 0 34M34 3a18 18 0 0 0 0 34M40 3a18 18 0 0 0 0 34"/>
+        </g>
+        <circle cx="48" cy="20" r="18" fill="#FFD400" stroke="#151516" stroke-width="2"/>
+        <path transform="translate(48 20) scale(.19)" fill="#1c1c19" d="M23-69-43 15H-5L-23 67 44-17H6Z"/>
+      </svg>Lightning
+    </div>
+    <button id="minimize" aria-label="Свернуть"><svg viewBox="0 0 16 16"><path d="M2 8h12"/></svg></button>
+    <button id="close" aria-label="Закрыть окно"><svg viewBox="0 0 16 16"><path d="M3 3l10 10M3 13 13 3"/></svg></button>
+  </header>
+  <main>
+    <section id="choose">
+      <h1>Кто откроет Lightning?</h1>
+      <p>У каждого профиля свои вкладки, закладки и настройки.</p>
+      <div id="profiles" role="group" aria-label="Профили">
+        <button id="add" class="card">
+          <span class="avatar" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M20 6v28M6 20h28"/></svg></span>
+          <span>Добавить</span>
+        </button>
+      </div>
+    </section>
+    <form id="create" hidden>
+      <h1>Новый профиль</h1>
+      <p>Имя сохранится только на этом компьютере.</p>
+      <label for="name">Имя профиля</label>
+      <input id="name" placeholder="Например, Работа" autocomplete="off" spellcheck="false" maxlength="40" required>
+      <div class="actions">
+        <button id="cancel" type="button">Отмена</button>
+        <button id="save" disabled>Создать и открыть</button>
+      </div>
+    </form>
+    <p id="error" role="alert" hidden></p>
+  </main>
+  <footer>
+    <button id="private">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M2 11h20M6 11l2.8-7L12 5l3.2-1L18 11M10 17q2-2 4 0"/>
+        <circle cx="6.5" cy="17" r="3.5"/><circle cx="17.5" cy="17" r="3.5"/>
+      </svg>Инкогнито
+    </button>
+    <label><input type="checkbox" id="ask" checked>Показывать при запуске</label>
+  </footer>
+</body>
+</html>

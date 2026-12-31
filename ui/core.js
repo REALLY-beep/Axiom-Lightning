@@ -23,10 +23,13 @@ const coreUi = (() => {
     if (model.incognito && !['downloads','profiles'].includes(name)) return;
     closePanels();
     const panel = $('#' + name + 'Panel');
-    panel.showModal();
+    if (name === 'bookmarks') renderBookmarks(true);
+    if (name === 'history') renderHistory();
+    openPanel(panel);
     layout();
-    command('core_status');
+    if (name === 'profiles') command('core_status');
   }
+  $('#chooseProfile').onclick = () => invoke('profile_chooser', '');
   function invoke(action, value) {
     closePanels();
     command(action, value);
@@ -58,21 +61,26 @@ const coreUi = (() => {
     return badge;
   }
 
-  function renderBookmarks() {
+  function renderBookmarks(listOnly = false) {
+    const showList = listOnly || $('#bookmarksPanel').open;
     const {bookmarks, bar, incognito} = model;
     const pins = [], rows = [];
     for (const [i, {title, url}] of bookmarks.entries()) {
       let host;
       try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { continue; }
       const label = title || host;
-      const pin = button('bookmark-' + i, label, () => navigate(url));
-      pin.title = label + '\n' + url;
-      pin.prepend(badge(host, host));
-      pins.push(pin);
+      const tooltip = label + '\n' + url;
+      if (!listOnly && bar && !incognito) {
+        const pin = button('bookmark-' + i, label, () => navigate(url));
+        pin.title = tooltip;
+        pin.prepend(badge(host, host));
+        pins.push(pin);
+      }
+      if (!showList) continue;
       const row = element('div');
       row.className = 'savedRow';
       const link = button('saved-' + i, label, () => navigate(url));
-      link.title = pin.title;
+      link.title = tooltip;
       const info = element('span');
       info.append(link.firstChild, element('small', host));
       link.append(badge(host, host), info);
@@ -82,11 +90,13 @@ const coreUi = (() => {
       row.append(link, remove);
       rows.push(row);
     }
+    if (showList) rowList('#savedSites', rows, 'Нажмите звёздочку в адресной строке, чтобы добавить сайт.');
+    if (listOnly) return;
     $('#bookmarksBar').hidden = incognito || !bar;
     aiTabs.place(incognito, bar);
     $('#bookmarkBarToggle').checked = bar;
     $('#pinnedSites').replaceChildren(...pins);
-    rowList('#savedSites', rows, 'Нажмите звёздочку в адресной строке, чтобы добавить сайт.');
+
   }
   function renderProfiles() {
     const {profile, profiles, incognito} = model;
@@ -137,10 +147,10 @@ const coreUi = (() => {
     checkbox.id = 'toolToggle-' + id;
     checkbox.ariaLabel = label;
     checkbox.onchange = () => command('tool_toggle', id);
-    setting.append(icon(id), copy, checkbox);
+    setting.append(pluginIcon(id), copy, checkbox);
     $('#toolOptions').append(setting);
     const b = button('tool-' + id, label, () => invoke('tool', id));
-    b.prepend(icon(id));
+    b.prepend(pluginIcon(id));
     $('#toolRows').append(b);
     tools.set(id, {checkbox, b});
   }
@@ -172,14 +182,15 @@ const coreUi = (() => {
     if (changed('incognito')) {
       const privateMode = model.incognito;
       root.toggleAttribute('data-private', privateMode);
-      for (const id of ['incognitoButton','privateFromProfile','newProfile','bookmarksButton',
+      $('#plugins .shortcuts').hidden = privateMode;
+      for (const id of ['chooseProfile','incognitoButton','privateFromProfile','newProfile','bookmarksButton',
         'historyButton','libraryDivider','officialTools']) $('#' + id).hidden = privateMode;
       for (const id of ['privateInfo','privateMark','downloadWarning']) $('#' + id).hidden = !privateMode;
       $('#downloadsButton').hidden = $('#profileButton').hidden = false;
     }
     if (changed('bookmarks') || changed('bar') || changed('incognito')) renderBookmarks();
     if (changed('profiles') || changed('profile') || changed('incognito')) renderProfiles();
-    if (changed('history')) renderHistory();
+    if ($('#historyPanel').open && changed('history')) renderHistory();
     if (changed('downloads')) renderDownloads();
     if (changed('tools') || changed('incognito')) renderTools();
     syncPage();
@@ -363,7 +374,7 @@ const aiTabs = (() => {
   trigger.onclick = () => {
     if (!permitted) return;
     closePanels();
-    panel.showModal();
+    openPanel(panel);
     trigger.setAttribute('aria-expanded', 'true');
     render();
     refresh();

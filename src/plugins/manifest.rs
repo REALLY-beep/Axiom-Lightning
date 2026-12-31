@@ -67,8 +67,14 @@ struct Ui {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Button {
+    #[serde(default = "default_icon")]
+    icon: String,
     command: String,
     label: String,
+}
+
+fn default_icon() -> String {
+    "plugin".to_owned()
 }
 
 pub(super) fn valid_id(value: &str) -> bool {
@@ -167,11 +173,15 @@ impl Manifest {
         for (i, button) in this.ui.toolbar.iter().enumerate() {
             if !known(&button.command)
                 || !valid_text(&button.label, 24)
+                || !matches!(
+                    button.icon.as_str(),
+                    "plugin" | "tabs" | "timer" | "note" | "spark" | "chart" | "bookmark" | "focus"
+                )
                 || this.ui.toolbar[..i]
                     .iter()
                     .any(|b| b.command == button.command)
             {
-                return Err("Проверьте подписи кнопок и ссылки на команды".into());
+                return Err("Проверьте значки, подписи кнопок и ссылки на команды".into());
             }
         }
         for (i, sub) in this.events.iter().enumerate() {
@@ -226,6 +236,7 @@ impl Manifest {
                 super::ButtonView {
                     command: button.command.clone(),
                     label: button.label.clone(),
+                    icon: button.icon.clone(),
                     badge,
                 }
             })

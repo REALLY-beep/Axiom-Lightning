@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $exe = Get-Item -LiteralPath 'target/release/axiom-lightning.exe'
 $version = $exe.VersionInfo.ProductVersion
-if ($version -notmatch '^0\.2\.0(?:\.0)?$' -or $exe.VersionInfo.ProductName -ne 'Axiom Lightning') {
+if ($version -notmatch '^0\.2\.1(?:\.0)?$' -or $exe.VersionInfo.ProductName -ne 'Axiom Lightning') {
     throw "Unexpected product or release version ($version)"
 }
 $payload = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe.FullName))
@@ -28,7 +28,7 @@ if ($crates -match '^(adblock|argon2|aes|rusqlite|zip|ring) v') { throw 'Optiona
 $stage = Join-Path $PSScriptRoot "target/package-$([Guid]::NewGuid().ToString('N'))"
 $bundle = New-Item -ItemType Directory -Path "$stage/Axiom-Lightning"
 $null = New-Item -ItemType Directory -Path "$bundle/licenses","$bundle/sdk"
-Copy-Item -LiteralPath $exe.FullName,'LICENSE','README.md','AGENT.md','THIRD_PARTY.md','SECURITY.md','TOOLS.md','DEPENDENCIES.md','QA.md','CONTRACT.md','UPDATES.md' -Destination $bundle
+Copy-Item -LiteralPath $exe.FullName,'LICENSE','README.md','AGENT.md','THIRD_PARTY.md','SECURITY.md','TOOLS.md','ADBLOCK.md','DEPENDENCIES.md','QA.md','CONTRACT.md','UPDATES.md' -Destination $bundle
 if ($withAdblock) {
     $null = New-Item -ItemType Directory -Path "$bundle/plugins"
     Copy-Item -LiteralPath $rules -Destination "$bundle/plugins"
@@ -49,7 +49,7 @@ foreach ($crate in $crates) {
     }
 }
 $null = New-Item -ItemType Directory -Path $Destination -Force
-$stem = 'Axiom-Lightning-Core-0.2.0'
+$stem = 'Axiom-Lightning-Core-0.2.1'
 if ($withAdblock) {
     $null = New-Item -ItemType Directory -Path "$Destination/plugins" -Force
     Copy-Item -LiteralPath $rules -Destination "$Destination/plugins" -Force
@@ -62,12 +62,12 @@ Copy-Item -LiteralPath "$stage/app.zip" -Destination $archive -Force
 $src = New-Item -ItemType Directory -Path "$stage/lightning"
 $null = New-Item -ItemType Directory -Path "$src/plugins"
 Copy-Item -LiteralPath $rules -Destination "$src/plugins"
-foreach ($item in '.cargo','Cargo.toml','Cargo.lock','build.rs','src','sdk','ui','tests','installer','LICENSE','README.md','AGENT.md','THIRD_PARTY.md','SECURITY.md','CONTRACT.md','UPDATES.md','sign-release.ps1','package.ps1','TOOLS.md','DEPENDENCIES.md','QA.md','.gitignore') {
+foreach ($item in '.cargo','Cargo.toml','Cargo.lock','build.rs','src','sdk','ui','tests','installer','LICENSE','README.md','AGENT.md','THIRD_PARTY.md','SECURITY.md','CONTRACT.md','UPDATES.md','sign-release.ps1','package.ps1','TOOLS.md','ADBLOCK.md','DEPENDENCIES.md','QA.md','.gitignore') {
     Copy-Item -LiteralPath $item -Destination $src -Recurse
 }
 foreach ($folder in 'qa','bench') {
     $null = New-Item -ItemType Directory -Path "$src/$folder"
-    Get-ChildItem -LiteralPath $folder -File | Where-Object Extension -In '.cs','.ps1','.py','.md' |
+    Get-ChildItem -LiteralPath $folder -File | Where-Object Extension -In '.cs','.ps1','.py','.md','.js' |
         Copy-Item -Destination "$src/$folder"
 }
 [IO.Compression.ZipFile]::CreateFromDirectory($src.FullName, "$stage/source.zip", [IO.Compression.CompressionLevel]::Optimal, $true)

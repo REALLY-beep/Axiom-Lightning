@@ -39,6 +39,8 @@ pub enum Message {
     Shortcut(u64, Command),
     Title(u64, String),
     Load(u64, bool),
+    Favicon(u64, Option<String>),
+    LaunchUrl(String),
     Source(u64),
     Popup(u64, String),
     Notice(&'static str),
@@ -90,6 +92,14 @@ fn serve(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         ("GET", Some("lightning"), Some("localhost"), Some("/core.css")) => {
             Some(("text/css; charset=utf-8", include_bytes!("../ui/core.css")))
         }
+        ("GET", Some("lightning"), Some("localhost"), Some("/settings.css")) => Some((
+            "text/css; charset=utf-8",
+            include_bytes!("../ui/settings.css"),
+        )),
+        ("GET", Some("lightning"), Some("localhost"), Some("/privacy.js")) => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../ui/privacy.js"),
+        )),
         ("GET", Some("lightning"), Some("localhost"), Some("/core.js")) => Some((
             "text/javascript; charset=utf-8",
             include_bytes!("../ui/core.js"),
@@ -112,6 +122,21 @@ fn serve(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         .header("Cache-Control", "no-store")
         .body(Cow::Borrowed(bytes))
         .expect("Статические HTTP-заголовки")
+}
+
+/// Let the engine reclaim background caches. Do not suspend scripts,
+/// multimedia or downloads and never trim the OS working set directly.
+pub fn background(view: &WebView, hidden: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    if let Ok(core) = view.webview().cast::<ICoreWebView2_19>() {
+        let target = if hidden {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        // SAFETY: called by the browser's UI thread for this live WebView.
+        let _ = unsafe { core.SetMemoryUsageTargetLevel(target) };
+    }
 }
 
 pub fn shell(window: &Window, ctx: &mut WebContext, proxy: Proxy) -> Result<WebView> {
@@ -248,6 +273,7 @@ pub fn page(window: &Window, ctx: &mut WebContext, proxy: &Proxy, id: u64) -> Re
         let _ = popup.send_event((win, Message::Popup(id, url)));
     })?;
     hotkeys(&view, proxy.clone(), win, id)?;
+    crate::favicon::attach(&view, proxy.clone(), win, id);
     // History API и переходы по якорю не всегда вызывают PageLoad.
     let source = proxy.clone();
     let handler = SourceChangedEventHandler::create(Box::new(move |_, _| {

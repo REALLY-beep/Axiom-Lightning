@@ -68,7 +68,8 @@
             "required": ["command", "label"],
             "properties": {
               "command": { "$ref": "#/$defs/id" },
-              "label": { "$ref": "#/$defs/text", "maxLength": 24 }
+              "label": { "$ref": "#/$defs/text", "maxLength": 24 },
+              "icon": { "enum": ["plugin", "tabs", "timer", "note", "spark", "chart", "bookmark", "focus"] }
             }
           }
         }

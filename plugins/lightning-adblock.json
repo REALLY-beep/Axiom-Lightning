@@ -1,15 +1,28 @@
 {
   "id": "lightning.adblock",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "domains": [
     "doubleclick.net", "googlesyndication.com", "googleadservices.com",
     "adservice.google.com", "googletagservices.com", "ads.pubmatic.com",
     "adnxs.com", "adform.net", "advertising.com",
     "adsrvr.org", "rubiconproject.com",
     "ads.yahoo.com", "amazon-adsystem.com", "ads.twitter.com",
-    "ads.linkedin.com", "ads.reddit.com", "ad.mail.ru", "an.yandex.ru"
+    "ads.linkedin.com", "ads.reddit.com", "ad.mail.ru", "an.yandex.ru",
+    "ads.adfox.ru", "adservice.google.ru", "adservice.google.co.uk", "ads.youtube.com"
   ],
-  "paths": ["/ads/", "/adserver/", "/pagead/", "/adverts/", "/advertisements/"],
+  "paths": ["/ads/", "/adserver/", "/pagead/", "/adverts/", "/advertisements/", "/assets/ads/", "/static/ads/"],
   "hide": [".ad-banner", ".adsbygoogle", ".advertisement-banner", ".ad-slot", ".ad-container", "#ad-banner", "#ad-leaderboard"],
-  "youtubeHide": ["ytd-ad-slot-renderer", "ytd-display-ad-renderer", "ytd-promoted-sparkles-web-renderer", "ytd-in-feed-ad-layout-renderer", "ytd-companion-slot-renderer", "ytd-banner-promo-renderer", "ytd-action-companion-ad-renderer"]
+  "youtubeEndpoints": [
+    "/get_midroll_info", "/youtubei/v1/player/ad_break", "/api/stats/ads"
+  ],
+  "youtubeHide": [
+    "ytd-ad-slot-renderer", "ytd-display-ad-renderer", "ytd-promoted-sparkles-web-renderer",
+    "ytd-in-feed-ad-layout-renderer", "ytd-companion-slot-renderer", "ytd-banner-promo-renderer",
+    "ytd-action-companion-ad-renderer", "ytd-promoted-video-renderer", "ytd-video-masthead-ad-v3-renderer",
+    "ytd-player-legacy-desktop-watch-ads-renderer", "ytd-engagement-panel-section-list-renderer[target-id='engagement-panel-ads']",
+    "ytm-ad-slot-renderer", "ytm-promoted-sparkles-web-renderer", "ytm-companion-slot-renderer",
+    "#movie_player .ytp-ad-overlay-container", "#movie_player .ytp-ad-image-overlay",
+    "#movie_player .ytp-ad-player-overlay-instream-info", "#movie_player .ytp-ad-button-link",
+    "#movie_player .ytp-ad-action-interstitial-action-button"
+  ]
 }

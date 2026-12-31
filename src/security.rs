@@ -73,17 +73,37 @@ pub fn install(view: &WebView) -> Result<()> {
     local_net::install(&core).context("Не удалось установить фильтр локальной сети WebView2")
 }
 
-pub fn install_private(view: &WebView) -> Result<()> {
+/// Browser tabs share a profile switch. Do not persist these temporary denials
+/// in the runtime's site preferences when the switch is turned off again.
+pub fn permission_filter(
+    view: &WebView,
+    blocked: std::rc::Rc<std::cell::Cell<bool>>,
+) -> Result<()> {
     use webview2_com::{Microsoft::Web::WebView2::Win32::*, PermissionRequestedEventHandler};
     let core = view.webview();
-    let deny = PermissionRequestedEventHandler::create(Box::new(|_, args| {
-        if let Some(args) = args {
+    let deny = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+        if blocked.get()
+            && let Some(args) = args
+        {
             unsafe {
+                if let Ok(options) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
+                    let _ = options.SetSavesInProfile(false);
+                }
                 args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
             }
         }
         Ok(())
     }));
+    let mut token = 0;
+    unsafe {
+        core.add_PermissionRequested(&deny, &mut token)?;
+    }
+    Ok(())
+}
+
+pub fn install_private(view: &WebView) -> Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    let core = view.webview();
     // Fail closed if the runtime ignored the requested InPrivate mode.
     unsafe {
         let profile = core.cast::<ICoreWebView2_13>()?.Profile()?;
@@ -93,8 +113,6 @@ pub fn install_private(view: &WebView) -> Result<()> {
         profile
             .cast::<ICoreWebView2Profile3>()?
             .SetPreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT)?;
-        let mut token = 0;
-        core.add_PermissionRequested(&deny, &mut token)?;
     }
     Ok(())
 }

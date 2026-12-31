@@ -15,7 +15,8 @@ use std::{
 };
 use windows::Win32::System::Com::CoCreateGuid;
 
-type Catalog = BTreeMap<String, String>;
+pub type Catalog = BTreeMap<String, String>;
+pub type Selection = (PathBuf, String, bool);
 fn read<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {
     if !path.try_exists()? {
         return Ok(T::default());
@@ -24,7 +25,7 @@ fn read<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {
     serde_json::from_slice(&fs::read(path)?)
         .with_context(|| format!("Не удалось открыть {}", path.display()))
 }
-fn identifier() -> Result<String> {
+pub(crate) fn identifier() -> Result<String> {
     Ok(format!("{:032x}", unsafe { CoCreateGuid()? }.to_u128()))
 }
 pub fn valid_id(id: &str) -> bool {
@@ -34,27 +35,54 @@ fn catalog() -> Result<Catalog> {
     read(&Profile::location()?.join("profiles.json"))
 }
 
-pub fn selection() -> Result<(PathBuf, String, bool)> {
+pub const DEFAULT_ID: &str = "default";
+
+pub fn selected(base: &Path, names: &Catalog, id: &str) -> Result<Selection> {
+    if id == DEFAULT_ID {
+        return Ok((base.to_owned(), "Default".into(), false));
+    }
+    ensure!(valid_id(id), "Недопустимый профиль");
+    let (name, _) = names
+        .iter()
+        .find(|(_, v)| *v == id)
+        .context("Профиль не найден")?;
+    Ok((base.join("profiles").join(id), name.clone(), false))
+}
+
+pub fn selection(
+    event_loop: &mut tao::event_loop::EventLoop<(tao::window::WindowId, crate::view::Message)>,
+    urls: &[String],
+) -> Result<Option<Selection>> {
     let base = Profile::location()?;
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("--profile-id") => {
             let id = args.next().context("Нет профиля")?;
             ensure!(valid_id(&id), "Недопустимый профиль");
-            let (name, _) = catalog()?
-                .into_iter()
-                .find(|(_, v)| v == &id)
-                .context("Профиль не найден")?;
-            Ok((base.join("profiles").join(id), name, false))
+            selected(&base, &catalog()?, &id).map(Some)
         }
+        Some("--profile-default") => selected(&base, &Catalog::new(), DEFAULT_ID).map(Some),
         Some("--private") => {
             let id = args.next().context("Используйте --launch-private")?;
             ensure!(valid_id(&id), "Нет приватной сессии");
             let path = base.join("private").join(id);
             fs::create_dir(&path)?;
-            Ok((path, "Инкогнито".into(), true))
+            Ok(Some((path, "Инкогнито".into(), true)))
         }
-        _ => Ok((base, "Default".into(), false)),
+        mode => {
+            let names = catalog()?;
+            let forced = mode == Some("--profile-chooser");
+            if !forced && names.is_empty() {
+                return selected(&base, &names, DEFAULT_ID).map(Some);
+            }
+            let preferred = read::<Option<String>>(&base.join("startup-profile.json"))
+                .unwrap_or_default()
+                .filter(|id| selected(&base, &names, id).is_ok());
+            if !forced && let Some(id) = &preferred {
+                return selected(&base, &names, id).map(Some);
+            }
+            crate::chooser::choose(event_loop, &base, names, preferred, urls)
+        }
     }
 }
 
@@ -76,6 +104,7 @@ pub fn special_launch() -> Result<bool> {
     let path = root.join(&id);
     let status = Command::new(std::env::current_exe()?)
         .args(["--private", &id])
+        .args(std::env::args().skip(2).filter(|s| security::valid_url(s)))
         .env_remove("WEBVIEW2_USER_DATA_FOLDER")
         .env_remove("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
         .env("LIGHTNING_NO_UPDATES", "1")
@@ -93,18 +122,30 @@ pub fn special_launch() -> Result<bool> {
     Ok(true)
 }
 
-fn create_profile(name: &str) -> Result<()> {
-    ensure!(
-        !name.is_empty() && name.chars().count() <= 40 && !name.chars().any(char::is_control),
-        "Укажите имя профиля до 40 символов"
-    );
-    let root = Profile::location()?;
+fn catalog_guard(root: &Path) -> Result<fs::File> {
+    fs::create_dir_all(root)?;
     let file = fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .open(root.join("catalog.lock"))?;
-    file.try_lock()?;
+    file.try_lock()
+        .context("Каталог профилей занят. Повторите попытку.")?;
+    Ok(file)
+}
+
+pub fn remember(base: &Path, id: Option<&str>) -> Result<()> {
+    let _guard = catalog_guard(base)?;
+    write_json(&base.join("startup-profile.json"), &id)
+}
+
+pub fn create_profile(name: &str) -> Result<String> {
+    ensure!(
+        !name.is_empty() && name.chars().count() <= 40 && !name.chars().any(char::is_control),
+        "Укажите имя профиля до 40 символов"
+    );
+    let root = Profile::location()?;
+    let _guard = catalog_guard(&root)?;
     let mut names = catalog()?;
     ensure!(names.len() < 64, "Достигнут лимит профилей");
     let key = name.to_lowercase();
@@ -113,25 +154,23 @@ fn create_profile(name: &str) -> Result<()> {
             && !names.keys().any(|n| n.to_lowercase() == key),
         "Профиль уже существует"
     );
-    names.insert(name.to_owned(), identifier()?);
-    write_json(&root.join("profiles.json"), &names)
+    let id = identifier()?;
+    names.insert(name.to_owned(), id.clone());
+    write_json(&root.join("profiles.json"), &names)?;
+    Ok(id)
 }
 fn open_profile(name: &str) -> Result<()> {
     let mut cmd = Command::new(std::env::current_exe()?);
-    let mut path = Profile::location()?;
     if name != "Default" {
         let id = catalog()?.remove(name).context("Профиль не найден")?;
         ensure!(valid_id(&id), "Недопустимый профиль");
-        path = path.join("profiles").join(&id);
         cmd.args(["--profile-id", &id]);
+    } else {
+        cmd.arg("--profile-default");
     }
-    if let Ok(meta) = read::<Value>(&path.join("instance.json"))
-        && let Some(pid) = meta["pid"].as_u64()
-        && crate::desktop::activate(pid as u32)
-    {
-        return Ok(());
-    }
-    cmd.env_remove("WEBVIEW2_USER_DATA_FOLDER").spawn()?;
+    cmd.env_remove("WEBVIEW2_USER_DATA_FOLDER")
+        .env_remove("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+        .spawn()?;
     Ok(())
 }
 
@@ -145,6 +184,8 @@ pub struct Bookmark {
 struct Saved {
     bookmarks: Vec<Bookmark>,
     history: Vec<String>,
+    save_history: bool,
+    deny_permissions: bool,
     tools: BTreeSet<String>,
     bar: bool,
 }
@@ -152,6 +193,8 @@ impl Default for Saved {
     fn default() -> Self {
         Self {
             bar: true,
+            save_history: true,
+            deny_permissions: false,
             bookmarks: vec![],
             history: vec![],
             tools: BTreeSet::new(),
@@ -185,7 +228,12 @@ impl Library {
         }
         json!({"type":"core","profile":self.name,"profiles":profiles,"incognito":self.private,
             "bookmarks":self.state.bookmarks,"bar":self.state.bar,"history":self.state.history,
+            "saveHistory":!self.private && self.state.save_history,
+            "denyPermissions":self.deny_permissions(),
             "tools":self.state.tools,"downloads":self.downloads})
+    }
+    pub fn deny_permissions(&self) -> bool {
+        self.private || self.state.deny_permissions
     }
     pub fn enabled(&self, id: &str) -> bool {
         !self.private && self.state.tools.contains(id)
@@ -198,7 +246,7 @@ impl Library {
     }
     pub fn search(&mut self, query: &str) -> Result<()> {
         let query = query.trim();
-        if self.private || query.len() > 1024 || query.is_empty() {
+        if self.private || !self.state.save_history || query.len() > 1024 || query.is_empty() {
             return Ok(());
         }
         let mut state = self.state.clone();
@@ -226,6 +274,14 @@ impl Library {
         }
         let mut saved = self.state.clone();
         match action {
+            "profile_chooser" => {
+                Command::new(std::env::current_exe()?)
+                    .arg("--profile-chooser")
+                    .env_remove("WEBVIEW2_USER_DATA_FOLDER")
+                    .env_remove("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+                    .spawn()?;
+                return Ok(());
+            }
             "profile_create" => {
                 let name = value.trim();
                 create_profile(name)?;
@@ -255,6 +311,8 @@ impl Library {
             "bookmark_remove" => saved.bookmarks.retain(|b| b.url != value),
             "bookmark_bar" => saved.bar = value.parse()?,
             "history_clear" => saved.history.clear(),
+            "save_history" => saved.save_history = value.parse()?,
+            "deny_permissions" => saved.deny_permissions = value.parse()?,
             "tool_toggle" => {
                 ensure!(
                     crate::plugins::tools::IDS.contains(&value),
@@ -274,6 +332,59 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_choice_must_name_a_catalog_entry() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path();
+        let id = "0123456789abcdef0123456789abcdef";
+        let names = Catalog::from([("Работа".to_owned(), id.to_owned())]);
+        assert_eq!(selected(base, &names, DEFAULT_ID)?.0, base);
+        let (path, name, private) = selected(base, &names, id)?;
+        assert_eq!(path, base.join("profiles").join(id));
+        assert_eq!(name, "Работа");
+        assert!(!private);
+        for invalid in [
+            "../private",
+            "Default",
+            "",
+            "0123456789abcdef0123456789abcdee",
+        ] {
+            assert!(selected(base, &names, invalid).is_err());
+        }
+        let pref = base.join("startup-profile.json");
+        assert_eq!(read::<Option<String>>(&pref)?, None);
+        remember(base, Some(id))?;
+        assert_eq!(read::<Option<String>>(&pref)?.as_deref(), Some(id));
+        remember(base, None)?;
+        assert_eq!(read::<Option<String>>(&pref)?, None);
+        assert!(!base.join("session.json").exists());
+        assert!(!path.exists());
+        Ok(())
+    }
+    #[test]
+    fn privacy_choices_survive_restart_and_do_not_delete_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut data = Library {
+            file: dir.path().join("library.json"),
+            name: "Test".into(),
+            private: false,
+            state: serde_json::from_str(r#"{"history":["old"]}"#).unwrap(),
+            downloads: vec![],
+        };
+        assert!(data.state.save_history && !data.deny_permissions());
+        data.apply("save_history", "false", "", "").unwrap();
+        data.apply("deny_permissions", "true", "", "").unwrap();
+        data.search("not recorded").unwrap();
+        data.state = read(&data.file).unwrap();
+        assert_eq!(data.state.history, ["old"]);
+        assert!(!data.state.save_history && data.deny_permissions());
+        data.apply("save_history", "true", "", "").unwrap();
+        data.search("new").unwrap();
+        assert_eq!(data.state.history, ["new", "old"]);
+        data.private = true;
+        assert!(data.apply("deny_permissions", "false", "", "").is_err());
+        assert_eq!(data.status()["saveHistory"], false);
+    }
     #[test]
     fn private_and_normal_libraries() {
         let dir = tempfile::tempdir().unwrap();

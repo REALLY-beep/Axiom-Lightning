@@ -13,7 +13,8 @@ use std::{
 use url::{Host, Url};
 use webview2_com::{
     DOMContentLoadedEventHandler, ExecuteScriptCompletedHandler,
-    Microsoft::Web::WebView2::Win32::*, WebResourceRequestedEventHandler, take_pwstr,
+    Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
+    WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows_core::{HSTRING, Interface, PWSTR, w};
 use wry::{WebView, WebViewExtWindows};
@@ -73,6 +74,7 @@ struct Rules {
     domains: Vec<String>,
     paths: Vec<String>,
     hide: Vec<String>,
+    youtube_endpoints: Vec<String>,
     youtube_hide: Vec<String>,
 }
 impl Rules {
@@ -102,8 +104,15 @@ impl Rules {
             .iter()
             .map(|d| format!("*://*{d}*"))
             .chain(self.paths.iter().map(|p| format!("*://*{p}*")))
+            .chain(
+                self.youtube_endpoints
+                    .iter()
+                    .map(|p| format!("*://*youtube.com*{p}*")),
+            )
     }
-    fn rule(&self, url: &Url) -> Option<&str> {
+    // Generic folders are ambiguous. A site may have legitimate /ads/
+    // business APIs. Never block data or form submissions by folder alone.
+    fn matching_rule(&self, url: &Url, kind: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> Option<&str> {
         if !matches!(url.scheme(), "https" | "http") {
             return None;
         }
@@ -112,11 +121,28 @@ impl Rules {
             .iter()
             .find(|d| matches_host(host, d))
             .or_else(|| {
+                if !matches!(
+                    kind,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT
+                        | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE
+                        | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET
+                ) {
+                    return None;
+                }
                 self.paths
                     .iter()
                     .find(|p| url.path().starts_with(p.as_str()))
             })
+            .or_else(|| {
+                self.youtube_endpoints
+                    .iter()
+                    .find(|p| url.path() == p.as_str() && matches_host(host, "youtube.com"))
+            })
             .map(String::as_str)
+    }
+    #[cfg(test)]
+    fn rule(&self, url: &Url) -> Option<&str> {
+        self.matching_rule(url, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT)
     }
     fn css(&self, site: &str) -> String {
         let mut selectors = self.hide.clone();
@@ -124,6 +150,30 @@ impl Rules {
             selectors.extend(self.youtube_hide.iter().cloned());
         }
         format!("{}{{display:none!important}}", selectors.join(","))
+    }
+    fn script(&self, site: &str, enabled: bool) -> String {
+        // Only the public video site gets the player observer. Send no site
+        // exceptions, browsing data, host objects or IPC to the document.
+        let player = if enabled
+            && matches!(
+                site.trim_end_matches('.'),
+                "www.youtube.com" | "youtube.com" | "m.youtube.com"
+            ) {
+            include_str!("adblock-player.js")
+        } else {
+            "null"
+        };
+        let css = if enabled {
+            self.css(site)
+        } else {
+            String::new()
+        };
+        format!(
+            "{}({},{},{player})",
+            include_str!("adblock.js"),
+            json!(site),
+            json!(css)
+        )
     }
 }
 
@@ -256,7 +306,7 @@ impl State {
         let Ok(url) = Url::parse(&take_pwstr(uri)) else {
             return Ok(());
         };
-        let Some(rule) = self.rules.rule(&url) else {
+        let Some(rule) = self.rules.matching_rule(&url, kind) else {
             return Ok(());
         };
         let Some(page) = source(core) else {
@@ -288,30 +338,7 @@ impl State {
         let Some(page) = source(core) else { return };
         let Some(site) = page.host_str() else { return };
         let enabled = self.active.get() && !self.exempt(site);
-        let css = if enabled {
-            self.rules.css(site)
-        } else {
-            String::new()
-        };
-        // No exception list, browsing data, host objects or IPC in site JS.
-        let script = format!(
-            r#"(()=>{{
-            if(location.hostname!=={} || !document.documentElement)return;
-            const key=Symbol.for("lightning.adblock.sheet");
-            const old=document.adoptedStyleSheets.find(sheet=>sheet[key]===true);
-            if(old)document.adoptedStyleSheets=document.adoptedStyleSheets.filter(s=>s!==old);
-            const css={};
-            if(css){{
-              const sheet=new CSSStyleSheet();
-              sheet.replaceSync(css);
-              sheet[key]=true;
-              document.adoptedStyleSheets.push(sheet);
-            }}
-            return true;
-        }})()"#,
-            json!(site),
-            json!(css)
-        );
+        let script = self.rules.script(site, enabled);
         let totals = self.totals.clone();
         let done = ExecuteScriptCompletedHandler::create(Box::new(move |result, _| {
             if result.is_err() {
@@ -331,6 +358,7 @@ pub struct Subscription {
     filters: Vec<HSTRING>,
     request: Option<i64>,
     dom: Option<i64>,
+    completed: Option<i64>,
 }
 // Service worker requests may be dispatched to multiple tabs without a
 // unique owning page. Limit scope to requests attributable to a document.
@@ -346,6 +374,7 @@ impl Subscription {
             filters: Vec::new(),
             request: None,
             dom: None,
+            completed: None,
         };
         let handler_state = state.clone();
         let request = WebResourceRequestedEventHandler::create(Box::new(move |core, args| {
@@ -357,11 +386,37 @@ impl Subscription {
             Ok(())
         }));
         let dom_state = state.clone();
-        let dom = DOMContentLoadedEventHandler::create(Box::new(move |core, _| {
+        let last_dom = Rc::new(Cell::new(None));
+        let seen = last_dom.clone();
+        let dom = DOMContentLoadedEventHandler::create(Box::new(move |core, args| {
             if let Some(core) = core
                 && dom_state.active.get()
             {
+                let mut id = 0;
+                if let Some(args) = args {
+                    unsafe { args.NavigationId(&mut id)? };
+                    seen.set(Some(id));
+                }
                 dom_state.style(&core);
+            }
+            Ok(())
+        }));
+        // Cached documents clean up on pagehide. Reapply the current policy
+        // on history restores that complete without a new DOMContentLoaded.
+        let finish_state = state.clone();
+        let completed = NavigationCompletedEventHandler::create(Box::new(move |core, args| {
+            if let (Some(core), Some(args)) = (core, args)
+                && finish_state.active.get()
+            {
+                let mut id = 0;
+                let mut success = windows_core::BOOL::default();
+                unsafe {
+                    args.NavigationId(&mut id)?;
+                    args.IsSuccess(&mut success)?;
+                }
+                if success.as_bool() && last_dom.get() != Some(id) {
+                    finish_state.style(&core);
+                }
             }
             Ok(())
         }));
@@ -373,6 +428,8 @@ impl Subscription {
             sub.request = Some(token);
             sub.core.add_DOMContentLoaded(&dom, &mut token)?;
             sub.dom = Some(token);
+            sub.core.add_NavigationCompleted(&completed, &mut token)?;
+            sub.completed = Some(token);
             for pattern in state.rules.patterns() {
                 let p = HSTRING::from(pattern);
                 sub.core
@@ -393,6 +450,9 @@ impl Drop for Subscription {
             }
             if let Some(token) = self.dom.take() {
                 let _ = self.core.remove_DOMContentLoaded(token);
+            }
+            if let Some(token) = self.completed.take() {
+                let _ = self.core.remove_NavigationCompleted(token);
             }
             for p in self.filters.drain(..) {
                 let _ = self
@@ -432,6 +492,66 @@ mod tests {
         assert!(Rules::parse(&format!("{DATA} ")).is_err());
         assert!(r.css("www.youtube.com").contains("ytd-ad-slot"));
         assert!(!r.css("notyoutube.com").contains("ytd-ad-slot"));
+    }
+    #[test]
+    fn generic_ad_paths_are_not_business_api_filters() {
+        let rules = Rules::parse(DATA).unwrap();
+        for path in [
+            "/ads/accounts.json",
+            "/adserver/status.json",
+            "/ads/banner.js",
+        ] {
+            let url = Url::parse(&format!("https://example.org{path}")).unwrap();
+            for kind in [
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
+            ] {
+                assert!(rules.matching_rule(&url, kind).is_none());
+            }
+        }
+        for path in ["/assets/ads/banner.js", "/static/ads/image.png"] {
+            let url = Url::parse(&format!("https://example.org{path}")).unwrap();
+            assert!(rules.rule(&url).is_some());
+        }
+    }
+    #[test]
+    fn youtube_rules_leave_playback_and_unrelated_sites_alone() {
+        let rules = Rules::parse(DATA).unwrap();
+        for path in &rules.youtube_endpoints {
+            let target = Url::parse(&format!("https://www.youtube.com{path}?id=123")).unwrap();
+            assert_eq!(rules.rule(&target), Some(path.as_str()));
+            assert!(rules.patterns().any(|p| p.contains(path)));
+            for url in [
+                format!("https://notyoutube.com{path}"),
+                format!("https://youtube.com.invalid{path}"),
+                format!("https://www.youtube.com/watch?next={path}"),
+                format!("https://www.youtube.com{path}-other"),
+            ] {
+                assert!(rules.rule(&Url::parse(&url).unwrap()).is_none(), "{url}");
+            }
+        }
+        for url in [
+            "https://www.youtube.com/youtubei/v1/next",
+            "https://www.youtube.com/api/stats/playback",
+            "https://rr1.googlevideo.com/videoplayback?adformat=1",
+            "https://www.youtube.com/s/player/abc/base.js",
+        ] {
+            assert!(rules.rule(&Url::parse(url).unwrap()).is_none(), "{url}");
+        }
+        let css = rules.css("www.youtube.com");
+        assert!(css.contains(".ytp-ad-button-link"));
+        assert!(!css.contains("skip-button"));
+        assert!(!rules.css("example.org").contains(".ytp-ad-button-link"));
+        let active = rules.script("www.youtube.com", true);
+        assert!(active.contains("yt-navigate-finish"));
+        for script in [
+            rules.script("www.youtube.com", false),
+            rules.script("studio.youtube.com", true),
+            rules.script("youtube.com.invalid", true),
+            rules.script("example.com", true),
+        ] {
+            assert!(!script.contains("MutationObserver"));
+        }
     }
     #[test]
     fn exceptions_are_scoped() {

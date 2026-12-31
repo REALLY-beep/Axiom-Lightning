@@ -5,7 +5,7 @@ param([Parameter(Mandatory)][string]$Destination)
 $ErrorActionPreference = 'Stop'
 if (![IO.Path]::IsPathFullyQualified($Destination)) { throw '-Destination must be an absolute path' }
 $destinationPath = (Get-Item -LiteralPath $Destination).FullName
-$version = '0.2.0'
+$version = '0.2.1'
 $inputZip = Join-Path $destinationPath "Axiom-Lightning-Core-$version-win-x64.zip"
 $outputMsi = Join-Path $destinationPath "Axiom-Lightning-Setup-$version-x64.msi"
 $stage = (New-Item -ItemType Directory -Path "$PSScriptRoot/../target/msi-$([Guid]::NewGuid().ToString('N'))").FullName
@@ -37,7 +37,9 @@ function Confirm-Msi([uint32]$status, [string]$operation) {
 function Add-MsiTable([string]$name, [string]$columns, [string]$types, [string]$keys, [string[]]$rows) {
     $idt = Join-Path $stage "$name.idt"
     $lines = @($columns, $types, "$name|$keys") + $rows
-    [IO.File]::WriteAllLines($idt, ($lines | ForEach-Object { $_.Replace('|', "`t") }), [Text.Encoding]::ASCII)
+    $codepage = [Text.Encoding]::GetEncoding(1251, [Text.EncoderFallback]::ExceptionFallback, [Text.DecoderFallback]::ExceptionFallback)
+    if ($lines -match '[^\x00-\x7F]') { $lines[2] = '1251|' + $lines[2] }
+    [IO.File]::WriteAllLines($idt, ($lines | ForEach-Object { $_.Replace('|', "`t").Replace('¦','|') }), $codepage)
     Confirm-Msi ([LightningMsi]::MsiDatabaseImport($database, $stage, "$name.idt")) "Import $name"
 }
 
@@ -134,11 +136,12 @@ try {
 
 [uint32]$database = 0
 Confirm-Msi ([LightningMsi]::MsiOpenDatabase($msi, [IntPtr]3, [ref]$database)) 'Create MSI database'
-$product = '{3F115B46-92A1-4C3F-AD83-609B902756D0}'
+# This MSI uses a major upgrade. Keep UpgradeCode stable, change ProductCode per release.
+$product = '{F312E2ED-FE7B-4AB5-8E89-AE4D657F8557}'
 $upgrade = '{52C0F4B2-ADCE-43EF-98FE-C90BE69F0194}'
 Add-MsiTable Property 'Property|Value' 's72|l0' 'Property' @(
-    "ProductCode|$product", "UpgradeCode|$upgrade", "ProductVersion|$version", 'ProductLanguage|1033',
-    'ProductName|Axiom Lightning', 'Manufacturer|Axiom', 'SecureCustomProperties|OLDERFOUND;NEWERFOUND'
+    "ProductCode|$product", "UpgradeCode|$upgrade", "ProductVersion|$version", 'ProductLanguage|1049', 'DefaultUIFont|Body',
+    'ProductName|Axiom Lightning', 'Manufacturer|Axiom', 'SecureCustomProperties|OLDERFOUND;NEWERFOUND;INSTALLDIR'
 )
 Add-MsiTable Directory 'Directory|Directory_Parent|DefaultDir' 's72|S72|l255' 'Directory' $directories
 Add-MsiTable Component 'Component|ComponentId|Directory_|Attributes|Condition|KeyPath' 's72|S38|s72|i2|S255|S72' 'Component' $components
@@ -148,6 +151,17 @@ Add-MsiTable Feature 'Feature|Feature_Parent|Title|Description|Display|Level|Dir
 Add-MsiTable FeatureComponents 'Feature_|Component_' 's38|s72' 'Feature_|Component_' $featureComponents
 Add-MsiTable File 'File|Component_|FileName|FileSize|Version|Language|Attributes|Sequence' 's72|s72|l255|i4|S72|S20|I2|i2' 'File' $files
 Add-MsiTable Media 'DiskId|LastSequence|DiskPrompt|Cabinet|VolumeLabel|Source' 'i2|i2|L64|S255|S32|S72' 'DiskId' @("1|$($files.Count)||#payload.cab||")
+# Retain the per-user location through major upgrades and maintenance.
+# A command-line INSTALLDIR or the explicit UI selection has priority.
+$registry.Add("InstallLocation|1|Software\Axiom Lightning\Installer|InstallLocation|[INSTALLDIR]|$($componentIds[''])")
+Add-MsiTable RegLocator 'Signature_|Root|Key|Name|Type' 's72|i2|s255|S255|I2' 'Signature_' @(
+    'PriorLocation|1|Software\Axiom Lightning\Installer|InstallLocation|18'
+)
+Add-MsiTable AppSearch 'Property|Signature_' 's72|s72' 'Property|Signature_' @('PRIORFOLDER|PriorLocation')
+Add-MsiTable CustomAction 'Action|Type|Source|Target' 's72|i2|S72|S0' 'Action' @(
+    'UsePriorFolder|51|INSTALLDIR|[PRIORFOLDER]',
+    'RecordFolder|51|ARPINSTALLLOCATION|[INSTALLDIR]'
+)
 Add-MsiTable Registry 'Registry|Root|Key|Name|Value|Component_' 's72|i2|l255|L255|L0|s72' 'Registry' $registry
 Add-MsiTable Shortcut 'Shortcut|Directory_|Name|Component_|Target|Arguments|Description|Hotkey|Icon_|IconIndex|ShowCmd|WkDir' 's72|s72|l128|s72|s72|S255|L255|I2|S72|I2|I2|S72' 'Shortcut' @(
     "StartMenu|ProgramMenuFolder|Axiom Lightning|$($componentIds[''])|[#$exeId]||Open Axiom Lightning||||1|INSTALLDIR",
@@ -162,8 +176,10 @@ Add-MsiTable LaunchCondition 'Condition|Description' 's255|l255' 'Condition' @(
 )
 $executeColumns = 'Action|Condition|Sequence'
 $executeTypes = 's72|S255|I2'
+. "$PSScriptRoot/ui.ps1"
 Add-MsiTable InstallExecuteSequence $executeColumns $executeTypes 'Action' @(
-    'FindRelatedProducts||25', 'LaunchConditions||100', 'ValidateProductID||700',
+    'FindRelatedProducts||25', 'AppSearch||50', 'LaunchConditions||100', 'ValidateProductID||700',
+    'UsePriorFolder|NOT INSTALLDIR AND PRIORFOLDER|750', 'RecordFolder||1050',
     'CostInitialize||800', 'FileCost||900', 'CostFinalize||1000',
     'InstallValidate||1400', 'InstallInitialize||1500', 'RemoveExistingProducts||1501',
     'ProcessComponents||1600', 'UnpublishFeatures||1800', 'RemoveRegistryValues||2600',
@@ -186,12 +202,12 @@ try {
     Confirm-Msi ([LightningMsi]::MsiDatabaseOpenView($database, $insertCabinet, [ref]$view)) 'Open cabinet stream table'
     Confirm-Msi ([LightningMsi]::MsiViewExecute($view, $record)) 'Embed cabinet'
     Confirm-Msi ([LightningMsi]::MsiGetSummaryInformation($database, $null, 8, [ref]$summary)) 'Open package metadata'
-    foreach ($entry in @{1 = 1252; 14 = 500; 15 = 10}.GetEnumerator()) {
+    foreach ($entry in @{1 = 1251; 14 = 500; 15 = 10}.GetEnumerator()) {
         $type = if ($entry.Key -eq 1) { 2 } else { 3 }
         Confirm-Msi ([LightningMsi]::MsiSummaryInfoSetProperty($summary, $entry.Key, $type, $entry.Value, [IntPtr]::Zero, $null)) 'Set numeric package metadata'
     }
     $packageGuid = [Guid]::NewGuid().ToString('B').ToUpperInvariant()
-    foreach ($entry in @{2 = 'Installation Database'; 3 = 'Axiom Lightning'; 4 = 'Axiom'; 7 = 'x64;1033'; 9 = $packageGuid}.GetEnumerator()) {
+    foreach ($entry in @{2 = 'Installation Database'; 3 = 'Axiom Lightning'; 4 = 'Axiom'; 7 = 'x64;1049'; 9 = $packageGuid}.GetEnumerator()) {
         Confirm-Msi ([LightningMsi]::MsiSummaryInfoSetProperty($summary, $entry.Key, 30, 0, [IntPtr]::Zero, $entry.Value)) 'Set package metadata'
     }
     Confirm-Msi ([LightningMsi]::MsiSummaryInfoPersist($summary)) 'Save package metadata'

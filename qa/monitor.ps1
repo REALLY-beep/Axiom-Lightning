@@ -229,28 +229,30 @@ function CheckMonitor {
         $checkbox = Await 'click on the indicator opens the plugin preference' { Find -id networkToggle -kind CheckBox }
         Snapshot '01-plugin-settings'
         Pass 'Clicking the indicator opens the plugin setting'
-        if ($Run -like '*-015') {
+        if ($Run -like '*-015' -or $Run -like '*-modes') {
             $access = Await 'Agent settings' { Find -id agentEnabled -kind CheckBox }
             if ($access.GetCurrentPattern($toggle).Current.ToggleState -ne 'Off') {throw 'Agent enabled by default'}
-            $site = Find -id agentOrigins -kind Edit
-            $site.GetCurrentPattern($value).SetValue("http://127.0.0.1:$($monitorFixture.Port)")
-            Act $access
-            Act (Find -id agentPilot -kind CheckBox)
-            $savePolicy=Find -id agentSave -kind Button
-            $savePolicy.SetFocus()
-            Act $savePolicy
-            $null=Await 'Agent settings in the isolated profile' {
-                $file = Join-Path $profile 'agent-policy.json'
-                if (Test-Path -LiteralPath $file) {
-                    $policy=Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
-                    $policy.enabled -and $policy.pilot -and $policy.confirm -and !$policy.interact -and $policy.origins[0] -eq "http://127.0.0.1:$($monitorFixture.Port)"
+            foreach ($mode in 'Read','Confirm','Auto') {
+                Act (Find -id "mode$mode" -kind Button)
+                $savePolicy = Find -id agentSave -kind Button
+                $savePolicy.SetFocus()
+                Act $savePolicy
+                $null = Await "native agent policy $mode" {
+                    $file = Join-Path $profile 'agent-policy.json'
+                    if (Test-Path -LiteralPath $file) {
+                        $policy=Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
+                        $policy.enabled -and $policy.pilot -and $policy.mode -eq $mode -and
+                          $policy.confirm -eq ($mode -ne 'Auto') -and $policy.interact -eq ($mode -ne 'Read') -and
+                          $policy.capture -eq ($mode -ne 'Read') -and $policy.downloads -eq ($mode -ne 'Read') -and
+                          $policy.origins.Count -eq 0 -and !(Find -id agentSave -kind Button).Current.IsEnabled
+                    }
                 }
             }
             Snapshot '01-agent-settings'
             Act (Find -id agentEnabled -kind CheckBox)
             Act (Find -id agentSave -kind Button)
             $null=Await 'disable agent' {!(Get-Content -Raw -LiteralPath (Join-Path $profile 'agent-policy.json') | ConvertFrom-Json).enabled}
-            Pass 'Native UI saves the isolated agent policy and Skydive toggle, then revokes access'
+            Pass 'Native UI saves all three agent modes with no pre-approved sites, then revokes access'
         }
         ConfirmMonitorToggle $true
         Act $checkbox

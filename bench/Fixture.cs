@@ -13,6 +13,28 @@ using System.Threading.Tasks;
 
 public sealed class LightningTestSite : IDisposable
 {
+    // Separate from the performance document. The ledger observes requests
+    // that reached the server, independent of the plugin's own counters.
+    public bool ProbeAds { get; set; }
+    public readonly ConcurrentDictionary<string,int> Requests = new();
+    private const string Mix = @"<!doctype html><meta charset=utf-8><title>Filter fixture</title>
+<link rel=icon href='data:,'><h1>Filter fixture</h1>
+<script>
+const jobs = [];
+for(let i=0;i<12;i++) {
+  for(const route of ['/assets/ads/banner.js','/ads/banner.js','/ads-news/app.js','/assets/app.js?redirect=/ads/']) {
+    jobs.push(new Promise(done => {
+      const s = document.createElement('script');
+      s.onload = s.onerror = done;
+      s.src = route + (route.includes('?') ? '&' : '?') + 'v=' + i;
+      document.head.appendChild(s);
+    }));
+  }
+  jobs.push(fetch('/ads/accounts.json?v='+i),fetch('/adserver/status.json?v='+i));
+}
+Promise.allSettled(jobs).then(()=>fetch('/ready/1'));
+</script>";
+    public bool ProbePermission { get; set; }
     private readonly TcpListener server = new TcpListener(IPAddress.Loopback, 0);
     private readonly ConcurrentDictionary<int, byte> loaded = new();
     private readonly string rows = string.Concat(Enumerable.Range(1, 120).Select(i =>
@@ -64,13 +86,25 @@ public sealed class LightningTestSite : IDisposable
                         + "<link rel=icon href='data:,'><style>body{background:#151515;color:#fafafa;"
                         + "font:16px system-ui;max-width:72ch;margin:48px auto}article{border-top:1px solid #666;"
                         + "padding:10px 0}b{color:#ffd400}</style>"
+                        + (ProbePermission ? "<button id=probe></button><script>"
+                            + "const b=document.querySelector('#probe');b.textContent='Probe '+Notification.permission;"
+                            + "b.onclick=async()=>{b.textContent='Answer '+await Notification.requestPermission()}</script>" : "")
                         + $"<h1>Local benchmark {id}</h1>{rows}"
                         + $"<script>addEventListener('load',()=>fetch('/ready/{id}'))</script>";
                     status = "200 OK";
                 }
                 else if (pieces[1] == "ready") { loaded[id]=1; status="204 No Content"; }
             }
-            var reply = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\n{cookieHeader}Content-Type: text/html\r\n"
+            if (ProbeAds && path == "/page/1") body = Mix;
+            var mime = "text/html";
+            if (ProbeAds && path.Contains("?")) {
+                var file = path.Split('?')[0];
+                Requests.AddOrUpdate(file,1,(_,hits) => hits+1);
+                status = "200 OK";
+                mime = file.EndsWith(".js") ? "application/javascript" : "application/json";
+                body = "{}";
+            }
+            var reply = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\n{cookieHeader}Content-Type: {mime}\r\n"
                 + $"Cache-Control: no-store\r\nConnection: close\r\nContent-Length: {body.Length}\r\n\r\n{body}");
             await stream.WriteAsync(reply, 0, reply.Length);
         }
@@ -89,6 +123,11 @@ public static class BenchmarkWindow
     [DllImport("user32")] private static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
     [DllImport("user32")] private static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32")] private static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32")] private static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
+
+    public static bool RequestClose(IntPtr hwnd, int pid) =>
+        hwnd != IntPtr.Zero && GetWindowThreadProcessId(hwnd, out int owner) != 0 && owner == pid
+        && PostMessage(hwnd, 0x0010, IntPtr.Zero, IntPtr.Zero);
 
     public static bool IsVisible(IntPtr window, int pid) =>
         window != IntPtr.Zero && GetWindowThreadProcessId(window, out int owner) != 0

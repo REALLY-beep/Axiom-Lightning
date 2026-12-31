@@ -272,3 +272,33 @@ fn corrupt_catalog_is_preserved_and_never_trusted_for_paths() {
     assert!(registry.apply(install(), 1).is_err());
     assert_eq!(fs::read_to_string(path).unwrap(), unsafe_index);
 }
+
+#[test]
+fn toolbar_uses_only_built_in_icons() {
+    let mut plugin = counter();
+    let button = &mut plugin["ui"]["toolbar"][0];
+    button.as_object_mut().unwrap().remove("icon");
+    assert_eq!(
+        Manifest::parse(&plugin.to_string()).unwrap().buttons(1)[0].icon,
+        "plugin"
+    );
+    for name in [
+        "plugin", "tabs", "timer", "note", "spark", "chart", "bookmark", "focus",
+    ] {
+        plugin["ui"]["toolbar"][0]["icon"] = json!(name);
+        assert_eq!(
+            Manifest::parse(&plugin.to_string()).unwrap().buttons(1)[0].icon,
+            name
+        );
+    }
+    for bad in [
+        json!("https://example.org/icon.png"),
+        json!(""),
+        json!("<svg/>"),
+        json!(null),
+        json!({"timer":null}),
+    ] {
+        plugin["ui"]["toolbar"][0]["icon"] = bad;
+        assert!(Manifest::parse(&plugin.to_string()).is_err());
+    }
+}

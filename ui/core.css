@@ -47,7 +47,7 @@ body:has(#bookmarksBar:not([hidden])) {
   padding:0 4px; min-width:17px; height:17px; border-radius:4px; font-variant-numeric:tabular-nums;
   font-size:11px; line-height:17px; color:var(--muted); background:var(--address-bg);
 }
-#aiButton.hasTabs #aiCount { color:var(--pulse-ink); background:var(--orange) }
+#aiButton.hasTabs #aiCount { color:var(--pulse-ink); background:var(--signal) }
 #aiPanel.corePanel { right:auto; width:min(376px,calc(100vw - 16px)) }
 #aiHeading { padding-left:1px }
 #aiSessions {
@@ -64,7 +64,7 @@ body:has(#bookmarksBar:not([hidden])) {
 .aiRow button:first-child { flex:1; justify-content:start; height:46px; padding-inline:10px; min-width:0 }
 .aiRow span { text-align:left; min-width:0 }
 .aiRow .icon { color:var(--muted); width:16px; height:16px }
-.aiRow [aria-current=true] { background:var(--hover); box-shadow:inset 3px 0 var(--orange) }
+.aiRow [aria-current=true] { background:var(--hover); box-shadow:inset 3px 0 var(--signal) }
 .aiRow [aria-current=true] .icon { color:var(--accent) }
 .aiRow button:last-child .icon { width:14px; height:14px }
 .aiSessionTitle button:hover, .aiRow button:last-child:hover .icon { color:var(--accent) }

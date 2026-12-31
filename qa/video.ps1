@@ -24,7 +24,7 @@ function ReadVideoState {
         $items=$script:window.FindAll($scope,[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::$kind))
         foreach($item in $items){
             $label=$item.Current.Name
-            if($kind -eq 'Slider' -or $label -match '^(Play\b|Pause\b|Смотреть\b|Воспроизвести|Пауза|Реклама|Skip Ad|Sponsored|Ad [0-9]|Пропустить рекламу|[0-9]{1,2}:[0-9]{2}\b|Sign in to confirm|Войдите, чтобы|Ad blockers|Блокировщики|Отключите блокировщик|Перемотка)'){
+            if($kind -eq 'Slider' -or $label -match '^(Play\b|Pause\b|Смотреть\b|Воспроизвести|Пауза|Реклама|Skip Ad|Sponsored|Ad [0-9]|Пропустить|[0-9]{1,2}:[0-9]{2}\b|Sign in to confirm|Войдите, чтобы|Ad blockers|Блокировщики|Отключите блокировщик|Перемотка)'){
                 $v=$null
                 if($item.TryGetCurrentPattern($value,[ref]$v)){$label+=" "+$v.Current.Value}
                 $states+=$label.Substring(0,[Math]::Min($label.Length,100))
@@ -188,7 +188,10 @@ try{
         $now=Get-BrowserCounters $browser
         $stats=if($prev){MeasureInterval $prev $now}
         $prev=$now
-        $row=@{timestamp=[Math]::Round($clock.Elapsed.TotalSeconds,2);controls=$labels;perf=$stats}
+        $actualAddress = Address
+        $sameVideo = $actualAddress -match ('[?&]v=' + [regex]::Escape($Video) + '(&|$)')
+        if (!$sameVideo) { throw 'The selected video changed during the test. Discard this sample.' }
+        $row=@{same_video=$sameVideo;timestamp=[Math]::Round($clock.Elapsed.TotalSeconds,2);controls=$labels;perf=$stats}
         $report.samples+=$row
         Write-Host ($row|ConvertTo-Json -Compress)
         if($time -eq 7 -and ($labels -match '^(Play \(k\)|Смотреть \(k\)|Воспроизвести \(k\))')){

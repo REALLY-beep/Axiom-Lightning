@@ -3,6 +3,19 @@
 const $ = selector => document.querySelector(selector);
 const root = document.documentElement;
 const iconPaths = {
+  shield: 'M12 2 3.5 5.5v5.2c0 5.5 4 9.3 8.5 11.3 4.5-2 8.5-5.8 8.5-11.3V5.5Z M8 12l2.8 2.8L16 9',
+  tabs: 'M7 8h14v13H7zM3 15V4h13m-8 8h12',
+  timer: 'M20 14a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM9 2h6m-3 4V2m6 6 2-2m-8 4v4l3 1',
+  note: 'M5 3h14v12l-5 6H5zM14 21v-6h5M8 8h8m-8 4h5',
+  chart: 'M4 20V10h4v10zm7 0V4h4v16zm7 0v-7h3v7z',
+  bookmark: 'M5 3h14v18l-7-5-7 5z',
+  focus: 'M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5m13-3a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z',
+  book: 'M3 5q4-2 9 1 5-3 9-1v15q-4-2-9 1-5-3-9-1zM12 6v15',
+  lock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 4v3',
+  warning: 'M12 3 1.8 21h20.4ZM12 9v5m0 3v.4',
+  pulse: 'M2 12h5l3-9 4 18 3-9h5',
+  filter: 'M8 2h8l6 6v8l-6 6H8l-6-6V8zM6 12h12',
+  chevron: 'M9 6l6 6-6 6',
   download: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
   back: 'M20 12H4m7-7-7 7 7 7', forward: 'M4 12h16m-7-7 7 7-7 7',
   reload: 'M20 11a8 8 0 1 0-2 6M20 4v7h-7',
@@ -46,10 +59,36 @@ function icon(name) {
   return svg;
 }
 
-for (const button of document.querySelectorAll('[data-icon]')) {
-  button.prepend(icon(button.dataset.icon));
-  if (!button.title && button.ariaLabel) button.title = button.ariaLabel;
+// Names from plugin manifests have already been checked against a closed
+// palette. No plugin can supply markup, styles, file paths, or URLs.
+function pluginIcon(kind = 'plugin') {
+  const tile = element('span');
+  tile.className = 'pluginIcon';
+  tile.dataset.art = kind;
+  tile.setAttribute('aria-hidden', 'true');
+  tile.append(icon(kind));
+  return tile;
 }
+// Build hidden panels' icon trees once, on first use. Keep delegated
+// commands and focus order intact, even when a dialog is opened by hotkey.
+const decorated = new WeakSet();
+function decorate(scope) {
+  if (decorated.has(scope)) return;
+  decorated.add(scope);
+  const skip = scope === document ? ':not(#settings *,dialog *)' : '';
+  for (const mark of scope.querySelectorAll('[data-artwork]' + skip)) {
+    mark.replaceWith(pluginIcon(mark.dataset.artwork));
+  }
+  for (const button of scope.querySelectorAll('[data-icon]' + skip)) {
+    button.prepend(icon(button.dataset.icon));
+    if (!button.title && button.ariaLabel) button.title = button.ariaLabel;
+  }
+}
+function openPanel(panel) {
+  decorate(panel);
+  panel.showModal();
+}
+decorate(document);
 
 const menu = $('#menu'), settings = $('#settings'), confirmDialog = $('#confirm');
 const page = $('#page'), address = $('#address'), query = $('#query');
@@ -80,7 +119,8 @@ function layout() {
       right: Math.ceil(box.right) - x, bottom: Math.ceil(box.bottom) - y,
     } : null,
   };
-  const key = JSON.stringify([state.active, devicePixelRatio, bounds]);
+  // The native shell places a selected view in the existing rectangle.
+  const key = JSON.stringify([bounds.popup ? state.active : null, devicePixelRatio, bounds]);
   if (key !== lastRect) {
     lastRect = key;
     send('layout', bounds);
@@ -103,6 +143,7 @@ $('#message').onclick = dismissNotice;
 
 function closePanels() {
   pending = null;
+  if (!covered()) return;
   for (const panel of panels) if (panel.open) panel.close();
   layout();
 }
@@ -118,6 +159,7 @@ function openSection(name) {
   send('preferences', {section:name});
 }
 function renderSection(name) {
+  decorate(settings);
   for (const button of settings.querySelectorAll('[data-section]')) {
     const selected = button.dataset.section === name;
     button.setAttribute('aria-pressed', selected);
@@ -132,7 +174,7 @@ function renderSection(name) {
   }
 }
 $('#menuButton').onclick = () => {
-  menu.showModal();
+  openPanel(menu);
   $('#menuButton').setAttribute('aria-expanded', 'true');
   layout();
 };
@@ -154,6 +196,13 @@ document.addEventListener('click', event => {
   if (!b) return;
   if (b.hasAttribute('data-close')) b.closest('dialog').close();
   if (b.dataset.section) openSection(b.dataset.section);
+  if (b.dataset.target) {
+    const target = $('#' + b.dataset.target);
+    if (target.hidden) return;
+    target.scrollIntoView({block:'start'});
+    target.querySelector('h3')?.setAttribute('tabindex','-1');
+    target.querySelector('h3')?.focus({preventScroll:true});
+  }
   if (b.dataset.cmd) {
     if (menu.open) closePanels();
     send(b.dataset.cmd);
@@ -215,7 +264,7 @@ function chooseEngine(button) {
   dismissNotice();
   engineAnchor = button;
   button.setAttribute('aria-expanded', 'true');
-  engines.showModal();
+  openPanel(engines);
   placeEngines();
   engines.querySelector('[aria-pressed=true]').focus();
   layout();
@@ -328,41 +377,84 @@ function makeTab(id) {
   return tab;
 }
 
+// Accept only in-memory PNG data supplied by WebView2, never a site URL.
+const siteIcons = new Map();
+function receiveFavicon({id, data}) {
+  const tab = state.tabs.find(t => t.id === id);
+  if (!tab || !tab.url || tab.preferences) return;
+  if (typeof data === 'string' && data.startsWith('data:image/png;base64,')) siteIcons.set(id, data);
+  else siteIcons.delete(id);
+  renderTab(tab);
+}
+function renderTab(tab) {
+  const node = tabNodes.get(tab.id);
+  const [select, close] = node.children;
+  const title = tabTitle(tab);
+  const current = state.active === tab.id;
+  if (select.ariaCurrent !== String(current)) {
+    select.ariaCurrent = String(current);
+    node.classList.toggle('selected', current);
+  }
+  if (select.title !== title) {
+    select.title = title;
+    select.lastChild.textContent = title;
+    close.ariaLabel = 'Закрыть вкладку «' + title + '»';
+  }
+  const favicon = !tab.preferences && tab.url && siteIcons.get(tab.id);
+  if (favicon && !tab.loading) {
+    if (select.firstChild.getAttribute('src') === favicon) return;
+    const img = element('img');
+    img.alt = '';
+    img.dataset.shape = 'site';
+    img.onerror = () => {
+      if (siteIcons.get(tab.id) !== favicon || select.firstChild !== img) return;
+      siteIcons.delete(tab.id);
+      img.replaceWith(icon('globe'));
+    };
+    img.src = favicon;
+    select.firstChild.replaceWith(img);
+    return;
+  }
+  const name = tab.preferences ? 'settings' : tab.loading ? 'loading' : tab.sleeping ? 'moon' : tab.url ? 'globe' : 'logo';
+  if (select.firstChild.dataset.shape !== name) {
+    const mark = name === 'logo' ? element('img') : icon(name);
+    if (name === 'logo') {
+      mark.alt = '';
+      mark.src = './lightning.svg';
+    }
+    mark.dataset.shape = name;
+    select.firstChild.replaceWith(mark);
+  }
+}
+
+function addTabNode(id, animate) {
+  const node = makeTab(id);
+  if (animate) node.classList.add('inserted');
+  tabNodes.set(id, node);
+  $('#tabs').append(node);
+}
+let revealFrame;
+function revealTab() {
+  cancelAnimationFrame(revealFrame);
+  revealFrame = requestAnimationFrame(() => {
+    tabNodes.get(state.active)?.scrollIntoView({inline:'nearest', block:'nearest'});
+  });
+}
 function renderTabs(switched) {
+  const initial = tabNodes.size === 0;
   const ids = new Set(state.tabs.map(t => t.id));
   for (const [id, node] of tabNodes) {
     if (!ids.has(id)) {
+      siteIcons.delete(id);
       tabNodes.delete(id);
       node.remove();
     }
   }
-  const strip = $('#tabs');
   for (const tab of state.tabs) {
-    if (!tabNodes.has(tab.id)) {
-      const node = makeTab(tab.id);
-      tabNodes.set(tab.id, node);
-      strip.append(node);
-    }
-    const node = tabNodes.get(tab.id);
-    const [select, close] = node.children;
-    const title = tabTitle(tab);
-    const current = state.active === tab.id;
-    select.setAttribute('aria-current', current);
-    select.title = title;
-    select.lastChild.textContent = title;
-    close.ariaLabel = 'Закрыть вкладку «' + title + '»';
-    const name = tab.preferences ? 'settings' : tab.loading ? 'loading' : tab.sleeping ? 'moon' : tab.url ? 'globe' : 'logo';
-    if (select.firstChild.dataset.shape !== name) {
-      const mark = name === 'logo' ? element('img') : icon(name);
-      if (name === 'logo') {
-        mark.alt = '';
-        mark.src = './lightning.svg';
-      }
-      mark.dataset.shape = name;
-      select.firstChild.replaceWith(mark);
-    }
+    if (!tabNodes.has(tab.id)) addTabNode(tab.id, !initial);
+    renderTab(tab);
   }
-  if (switched) tabNodes.get(state.active)?.scrollIntoView({inline:'nearest', block:'nearest'});
+  if (switched) revealTab();
 }
 $('#tabs').onwheel = event => {
   if (state.layout === 'tech' && Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
@@ -393,7 +485,7 @@ function ask(p, action) {
     lines.length ? 'Плагин запрашивает следующие права' : 'Дополнительные права не требуются.' :
     'Плагин будет удалён из профиля. Для повторной установки понадобится его файл JSON.'));
   $('#accept').textContent = enabling ? 'Разрешить и включить' : 'Подтвердить удаление';
-  confirmDialog.showModal();
+  openPanel(confirmDialog);
 }
 $('#accept').onclick = () => {
   if (!pending || !stillValid()) return confirmDialog.close();
@@ -423,7 +515,9 @@ function pluginRow(p) {
   const label = p.loaded ? 'Активен' : p.enabled ? 'Выгружен до перезапуска' : 'Отключён';
   const status = element('span', label);
   status.className = p.loaded ? 'active' : '';
-  row.append(element('h3', p.name), status, element('small', p.id + ' · v' + p.version));
+  const heading = element('h3', p.name);
+  heading.prepend(pluginIcon(p.buttons[0]?.icon));
+  row.append(heading, status, element('small', p.id + ' · v' + p.version));
   if (p.error) row.append(element('p', p.error));
   const actions = element('div');
   actions.className = 'actions';
@@ -505,78 +599,45 @@ function renderAdblock({settings,version,blocked,excepted,byRule,error,errors}) 
   if (!rows.length) $('#adblockRules').textContent = 'Пока нет блокировок';
 }
 
-const agentForm = $('#agentForm'), agentOrigins = $('#agentOrigins');
-const agentFlags = {
-  enabled: $('#agentEnabled'), interact: $('#agentInteract'), capture: $('#agentCapture'),
-  downloads: $('#agentDownloads'), pilot: $('#agentPilot'), confirm: $('#agentConfirm'),
-};
-let agentPolicy = null;
-function agentDraft() {
-  const origins = agentOrigins.value.split('\n').map(line => line.trim()).filter(Boolean);
-  const flags = Object.fromEntries(Object.entries(agentFlags).map(([key, box]) => [key, box.checked]));
-  return {...flags, origins};
-}
+const agentEnabled = $('#agentEnabled');
+const modeOptions = [...document.querySelectorAll('#agentModes [data-mode]')];
+let agentPolicy = null, selectedMode = null;
 function agentChanged() {
-  if (!agentPolicy) return false;
-  const draft = agentDraft();
-  return Object.keys(agentFlags).some(key => draft[key] !== agentPolicy[key]) ||
-    draft.origins.join('\n') !== agentPolicy.origins.join('\n');
+  return agentPolicy && (agentPolicy.enabled !== agentEnabled.checked ||
+    (agentPolicy.mode || null) !== selectedMode);
 }
 function updateAgentButtons() {
   const dirty = agentChanged();
-  $('#agentReset').hidden = $('#agentSave').disabled = !dirty;
+  for (const b of modeOptions) b.setAttribute('aria-pressed', b.dataset.mode === selectedMode);
+  $('#agentReset').hidden = !dirty;
+  $('#agentSave').disabled = !dirty || (agentEnabled.checked && !selectedMode);
   const status = agentPolicy.enabled ? 'Доступ включён' : 'Доступ отключён';
-  $('#agentStatus').textContent = dirty ? status + ' · Есть несохранённые изменения' : status;
+  $('#agentStatus').textContent = dirty ? status + ' · Изменения не сохранены' : status;
 }
 function restoreAgentPolicy() {
-  for (const [key, box] of Object.entries(agentFlags)) box.checked = agentPolicy[key];
-  agentOrigins.value = agentPolicy.origins.join('\n');
-  agentOrigins.removeAttribute('aria-invalid');
-  $('#agentError').hidden = true;
+  agentEnabled.checked = agentPolicy.enabled;
+  selectedMode = agentPolicy.mode || null;
+  $('#legacyPolicy').hidden = !!selectedMode || !agentPolicy.origins?.length;
   updateAgentButtons();
 }
-agentForm.oninput = event => {
-  if (event.target === agentOrigins || event.target === agentFlags.enabled) {
-    agentOrigins.removeAttribute('aria-invalid');
-    $('#agentError').hidden = true;
-  }
+for (const b of modeOptions) b.onclick = () => {
+  selectedMode = b.dataset.mode;
+  agentEnabled.checked = true;
+  updateAgentButtons();
+};
+agentEnabled.onchange = () => {
+  if (agentEnabled.checked && !selectedMode) selectedMode = 'read';
   updateAgentButtons();
 };
 $('#agentReset').onclick = () => {
   restoreAgentPolicy();
-  agentFlags.enabled.focus();
+  agentEnabled.focus();
 };
-function validAgentOrigin(value) {
-  // Reject paths, credentials and wildcards before URL can silently normalize them.
-  if (!/^https?:\/\/[^\s/?#@*\\]+\/?$/i.test(value)) return false;
-  try {
-    const url = new URL(value);
-    const host = url.hostname.replace(/\.+$/, '');
-    if (!host || host === 'lightning.localhost' || host.includes('*') || url.origin.length > 1024) return false;
-    return url.protocol === 'https:' ||
-      /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/i.test(value);
-  } catch {
-    return false;
-  }
-}
-agentForm.onsubmit = event => {
+$('#agentForm').onsubmit = event => {
   event.preventDefault();
-  if (!agentChanged()) return;
-  const policy = agentDraft();
-  const invalid = policy.origins.findIndex(value => !validAgentOrigin(value));
-  let error;
-  if (invalid >= 0) error = 'Проверьте адрес № ' + (invalid + 1) + '. Пример допустимого адреса — https://example.org';
-  else if (policy.origins.length > 32) error = 'Оставьте не более 32 адресов.';
-  else if (policy.enabled && !policy.origins.length) error = 'Добавьте хотя бы один разрешённый сайт.';
-  if (error) {
-    $('#agentError').textContent = error;
-    $('#agentError').hidden = false;
-    agentOrigins.setAttribute('aria-invalid', 'true');
-    agentOrigins.focus();
-    return;
-  }
-  policy.origins = [...new Set(policy.origins.map(value => new URL(value).origin))].sort();
-  agentOrigins.value = policy.origins.join('\n');
+  if ($('#agentSave').disabled) return;
+  const enabled = agentEnabled.checked;
+  const policy = selectedMode ? {enabled, mode:selectedMode} : {...agentPolicy, enabled:false};
   send('agent_config', {policy});
 };
 function renderAgentSessions(sessions) {
@@ -609,16 +670,13 @@ function renderAgentSessions(sessions) {
   if (focused) (list.querySelector('summary') || $('#agentRefresh')).focus({preventScroll:true});
 }
 function renderAgent({policy, sessions, exe, hasPilot}) {
-  const preserve = agentChanged();
-  agentPolicy = hasPilot ? policy : {...policy, pilot: false};
+  const preserve = agentChanged() && policy.enabled === agentPolicy.enabled && policy.mode === agentPolicy.mode;
+  agentPolicy = policy;
   $('#agentPanel').hidden = false;
   $('#agentPlugin').hidden = !hasPilot;
   $('#agentExe').textContent = exe || 'Не удалось определить путь к программе';
   if (!preserve) restoreAgentPolicy();
-  else {
-    if (!hasPilot) agentFlags.pilot.checked = false;
-    updateAgentButtons();
-  }
+  else updateAgentButtons();
   renderAgentSessions(sessions);
   aiTabs.focusSettings();
 }
@@ -638,16 +696,75 @@ function renderPlugins(previous) {
   if (!state.plugins.length) $('#list').textContent = 'Локальные плагины не установлены';
   const bar = $('#extensions');
   const buttons = state.plugins.filter(p => p.loaded).flatMap(p => p.buttons.map(b => ({...b, id:p.id})));
-  buttons.forEach(({id, label, badge, command}, index) => {
+  buttons.forEach(({id, label, badge, command, icon:art}, index) => {
     const b = bar.children[index] || element('button');
     if (!b.parentNode) bar.append(b);
     b.title = b.ariaLabel = label;
     b.onclick = () => plugin('invoke', {id, command});
     const mark = element('small', badge);
     mark.hidden = !badge;
-    b.replaceChildren(icon('plugin'), element('span', label), mark);
+    b.replaceChildren(pluginIcon(art), element('span', label), mark);
   });
   while (bar.childElementCount > buttons.length) bar.lastChild.remove();
+}
+
+function renderWindow(maximized) {
+  state.maximized = maximized;
+  const maximize = $('[data-cmd=maximize]');
+  maximize.title = maximize.ariaLabel = state.maximized ? 'Восстановить' : 'Развернуть';
+  maximize.replaceChildren(icon(state.maximized ? 'restore' : 'square'));
+}
+function renderReload(tab) {
+  const reload = $('#reload');
+  reload.dataset.cmd = tab.loading ? 'stop' : 'reload';
+  reload.ariaLabel = tab.loading ? 'Остановить' : 'Обновить';
+  reload.title = tab.loading ? 'Остановить' : 'Обновить (F5)';
+  reload.replaceChildren(icon(tab.loading ? 'x' : 'reload'));
+  for (const b of document.querySelectorAll('header [data-cmd]')) b.disabled = !tab.url && !tab.loading;
+}
+
+function updateTab(tab) {
+  const index = state.tabs.findIndex(t => t.id === tab.id);
+  if (index < 0) return;
+  const previous = state.tabs[index];
+  state.tabs[index] = tab;
+  renderTab(tab);
+  if (tab.id !== state.active) return;
+  if (previous.loading !== tab.loading || !!previous.url !== !!tab.url) renderReload(tab);
+  if (previous.url !== tab.url) {
+    if (document.activeElement !== address) {
+      address.value = displayAddress();
+      query.value = '';
+    }
+    coreUi.syncPage();
+    privacyUi.site();
+  }
+}
+
+function switchTab(tab) {
+  const index = state.tabs.findIndex(t => t.id === tab.id);
+  if (index < 0) return;
+  const previous = active();
+  state.tabs[index] = tab;
+  state.active = tab.id;
+  if (previous && previous.id !== tab.id) renderTab(previous);
+  renderTab(tab);
+  showActive(previous, tab);
+  revealTab();
+}
+
+function createdTab({tab, plugins}) {
+  const previous = active();
+  state.tabs.push(tab);
+  state.active = tab.id;
+  addTabNode(tab.id, true);
+  if (previous) renderTab(previous);
+  renderTab(tab);
+  const old = state.plugins;
+  state.plugins = plugins;
+  if (old.length || plugins.length) renderPlugins(old);
+  showActive(previous, tab, true);
+  revealTab();
 }
 
 function update(next) {
@@ -656,37 +773,42 @@ function update(next) {
   const tab = active();
   if (!tab) return;
   const switched = old.active !== state.active || old.layout !== state.layout;
-  root.dataset.layout = state.layout;
-  root.dataset.theme = state.theme;
+  if (old.layout !== state.layout) root.dataset.layout = state.layout;
+  if (old.theme !== state.theme) root.dataset.theme = state.theme;
   renderNetworkMonitor(old.networkMonitor);
   if (old.search?.engine !== state.search.engine || old.search?.style !== state.search.style) {
     renderSearch(state.search);
   }
-  for (const b of $('#appearance').querySelectorAll('button')) {
-    b.setAttribute('aria-pressed', b.dataset.theme === state.theme || b.dataset.layout === state.layout);
+  if (!previous || old.layout !== state.layout || old.theme !== state.theme) {
+    for (const b of $('#appearance').querySelectorAll('button')) {
+      b.setAttribute('aria-pressed', b.dataset.theme === state.theme || b.dataset.layout === state.layout);
+    }
   }
-  const maximize = $('[data-cmd=maximize]');
-  maximize.title = maximize.ariaLabel = state.maximized ? 'Восстановить' : 'Развернуть';
-  maximize.replaceChildren(icon(state.maximized ? 'restore' : 'square'));
-  const reload = $('#reload');
-  reload.dataset.cmd = tab.loading ? 'stop' : 'reload';
-  reload.ariaLabel = tab.loading ? 'Остановить' : 'Обновить';
-  reload.title = tab.loading ? 'Остановить' : 'Обновить (F5)';
-  reload.replaceChildren(icon(tab.loading ? 'x' : 'reload'));
-  for (const b of document.querySelectorAll('header [data-cmd]')) b.disabled = !tab.url && !tab.loading;
-  if (old.active !== state.active && covered()) closePanels();
-  if (old.active !== state.active || previous?.url !== tab.url && document.activeElement !== address) {
+  if (old.maximized !== state.maximized) renderWindow(next.maximized);
+  renderTabs(switched);
+  renderPlugins(old.plugins);
+  showActive(previous, tab);
+}
+function showActive(previous, tab, fresh = false) {
+  const changed = previous?.id !== tab.id;
+  if (changed || previous?.loading !== tab.loading || !!previous?.url !== !!tab.url) renderReload(tab);
+  if (changed && covered()) closePanels();
+  if (changed || previous?.url !== tab.url && document.activeElement !== address) {
     address.value = displayAddress();
     query.value = '';
   }
-  $('#start').hidden = !!tab.url || !!tab.preferences;
+  const start = $('#start');
+  if (previous && changed) start.classList.add('interactive');
+  start.hidden = !!tab.url || !!tab.preferences;
   settings.hidden = !tab.preferences;
   if (tab.preferences && previous?.preferences !== tab.preferences) renderSection(tab.preferences);
-  renderTabs(switched);
-  renderPlugins(old.plugins);
+  privacyUi.site();
   coreUi.syncPage();
-  layout();
-  if (!tab.url && old.active !== state.active && !covered()) {
+  // ResizeObserver handles geometry changes. Do not force a second layout
+  // or focus the start field before selecting the address bar.
+  if (!previous || covered()) layout();
+  if (fresh) focusAddress();
+  else if (!tab.url && changed && !covered()) {
     const field = tab.preferences ? settings.querySelector('[aria-pressed=true][data-section]') : query;
     field.focus({preventScroll:true});
   }
@@ -710,6 +832,11 @@ function renderUpdates(info) {
 window.lightning = {
   receive(message) {
     if (message.type === 'state') update(message);
+    else if (message.type === 'tab') updateTab(message.tab);
+    else if (message.type === 'created') createdTab(message);
+    else if (message.type === 'selected') switchTab(message.tab);
+    else if (message.type === 'favicon') receiveFavicon(message);
+    else if (message.type === 'window') renderWindow(message.maximized);
     else if (message.type === 'core') coreUi.update(message);
     else if (message.type === 'ai_tabs') aiTabs.receive(message);
     else if (message.type === 'core_panel') coreUi.open(message.panel);
@@ -720,6 +847,7 @@ window.lightning = {
     else if (message.type === 'notice') notice(message.text);
     else if (message.type === 'dismiss_popup') closePanels();
     else if (message.type === 'focus_address') focusAddress();
+    if (['core', 'ai_tabs', 'updates', 'adblock'].includes(message.type)) privacyUi.receive(message);
   },
 };
 const observer = new ResizeObserver(() => {

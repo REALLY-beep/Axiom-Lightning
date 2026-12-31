@@ -12,7 +12,7 @@
   ],
   "ui": {
     "toolbar": [
-      { "command": "show-count", "label": "Вкладки" }
+      { "command": "show-count", "label": "Вкладки", "icon": "tabs" }
     ]
   }
 }

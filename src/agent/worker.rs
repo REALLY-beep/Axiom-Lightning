@@ -135,6 +135,7 @@ fn confirm(session: &str, origin: &str, action: &str, label: &str) -> bool {
 }
 
 struct Tab {
+    access: Policy,
     id: u64,
     view: WebView,
     title: Rc<RefCell<String>>,
@@ -142,9 +143,9 @@ struct Tab {
     world: Rc<Cell<Option<i64>>>,
 }
 impl Tab {
-    fn origin(&self, scope: &Policy) -> Result<String> {
+    fn origin(&self) -> Result<String> {
         let url = self.view.url()?;
-        ensure!(scope.allows(&url), "Page outside allowed origins");
+        ensure!(self.access.allows(&url), "Page outside allowed origins");
         Ok(url::Url::parse(&url)?.origin().ascii_serialization())
     }
 
@@ -191,6 +192,7 @@ struct Host<'a> {
     dir: &'a Path,
     name: &'a str,
     scope: Policy,
+    approved: Vec<String>,
     tabs: Vec<Tab>,
     active: Option<u64>,
     next_id: u64,
@@ -244,13 +246,37 @@ impl Host<'_> {
         Ok(())
     }
     fn open(&mut self, url: &str) -> Result<Value> {
-        ensure!(self.scope.allows(url), "Origin not allowed");
         ensure!(self.tabs.len() < 16, "Tab limit reached");
+        let mut access = self.scope.clone();
+        if let Some(mode) = access.mode {
+            let origin = access.request_origin(url)?;
+            if !self.approved.contains(&origin) {
+                ensure!(self.approved.len() < 32, "Session site limit reached");
+                let rights = match mode {
+                    AccessMode::Read => "Только чтение текста страницы.",
+                    AccessMode::Confirm => {
+                        "Чтение. Нажатия, ввод, снимки и файлы с подтверждением."
+                    }
+                    AccessMode::Auto => {
+                        "Чтение, нажатия, ввод и снимки без запроса. Скачивание с подтверждением."
+                    }
+                };
+                ensure!(
+                    confirm(self.name, &origin, "доступ до конца сеанса", rights),
+                    "Site access denied"
+                );
+                self.check()?;
+                self.approved.push(origin.clone());
+            }
+            // A grant to another tab cannot expand this document's scope.
+            access.origins.push(origin);
+        }
+        ensure!(access.allows(url), "Origin not allowed");
         let title = Rc::new(RefCell::new(String::new()));
         let loaded = Rc::new(Cell::new(false));
         let world = Rc::new(Cell::new(None));
         let (t, l, w) = (title.clone(), loaded.clone(), world.clone());
-        let nav = self.scope.clone();
+        let nav = access.clone();
         let dl = nav.clone();
         let name = self.name.to_owned();
         let path = self.dir.join("downloads");
@@ -281,7 +307,7 @@ impl Host<'_> {
                     return false;
                 };
                 let origin = u.origin().ascii_serialization();
-                if dl.confirm {
+                if dl.confirm || dl.mode.is_some() {
                     // Never run a modal UI message loop inside a WebView2 callback.
                     let session = name.clone();
                     if !thread::spawn(move || confirm(&session, &origin, "скачивание файла", ""))
@@ -314,7 +340,7 @@ impl Host<'_> {
                 }
             })
             .build_as_child(&self.window)?;
-        restrict(&view, self.scope.clone())?;
+        restrict(&view, access.clone())?;
         // A web page can trigger a file input indirectly from another button.
         cdp(
             &view,
@@ -326,13 +352,14 @@ impl Host<'_> {
         let id = self.next_id;
         self.next_id += 1;
         let tab = Tab {
+            access,
             id,
             view,
             title,
             loaded,
             world,
         };
-        tab.origin(&self.scope)?;
+        tab.origin()?;
         let info = json!({"id":id,"url":tab.view.url()?,"title":*tab.title.borrow()});
         self.tabs.push(tab);
         self.active = Some(id);
@@ -348,7 +375,7 @@ impl Host<'_> {
         poll(Duration::from_secs(10), || {
             Ok(tab.loaded.get().then_some(()))
         })?;
-        let origin = tab.origin(&self.scope)?;
+        let origin = tab.origin()?;
         let mut args = request.clone();
         args["origin"] = json!(origin);
         match action {
@@ -359,13 +386,21 @@ impl Host<'_> {
             }
             "screenshot" => {
                 ensure!(self.scope.capture, "Screenshots disabled");
+                if self.scope.mode == Some(AccessMode::Confirm) {
+                    ensure!(
+                        confirm(self.name, &origin, "снимок страницы", ""),
+                        "Screenshot denied"
+                    );
+                    self.check()?;
+                    ensure!(tab.origin()? == origin, "Page changed");
+                }
                 let mut shot = cdp(
                     &tab.view,
                     "Page.captureScreenshot",
                     json!({"format":"png","fromSurface":true}),
                 )?;
                 ensure!(
-                    shot["data"].is_string() && tab.origin(&self.scope)? == origin,
+                    shot["data"].is_string() && tab.origin()? == origin,
                     "Screenshot unavailable"
                 );
                 Ok(json!({"png":shot["data"].take()}))
@@ -541,6 +576,7 @@ pub fn serve(root: &Path, dir: &Path, name: &str) -> Result<()> {
         dir,
         name,
         scope: scope.clone(),
+        approved: Vec::new(),
         tabs: vec![],
         active: None,
         next_id: 1,

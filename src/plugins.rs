@@ -48,6 +48,7 @@ pub struct PluginView {
 
 #[derive(Serialize)]
 pub struct ButtonView {
+    pub icon: String,
     pub command: String,
     pub label: String,
     pub badge: Option<String>,

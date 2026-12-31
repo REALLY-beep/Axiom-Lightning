@@ -15,8 +15,10 @@ public sealed class LightningAdBlockFixture : IDisposable
     private static readonly byte[] Banner = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAANSURBVBhXY5Cb8P8/AAUqAq2kaUksAAAAAElFTkSuQmCC");
 
-    public LightningAdBlockFixture()
+    private readonly string playerFixture;
+    public LightningAdBlockFixture(string script)
     {
+        playerFixture = script;
         listener.Start();
         _ = Listen();
     }
@@ -52,7 +54,7 @@ public sealed class LightningAdBlockFixture : IDisposable
 
             var first = request.Split(' ');
             if (first.Length < 3 || first[0] != "GET") return;
-            string path = first[1];
+            string path = first[1].Split('?')[0];
             bool document = request.IndexOf("\r\nSec-Fetch-Dest: document\r\n", StringComparison.OrdinalIgnoreCase) >= 0;
             string type = "text/html; charset=utf-8", status = "200 OK", content = "";
             if (path.StartsWith("/page/", StringComparison.Ordinal) && int.TryParse(path.Substring(6), out int id) && id >= 1 && id <= 5)
@@ -65,8 +67,21 @@ public sealed class LightningAdBlockFixture : IDisposable
 <img id='banner-image' src='/ads/banner.png' width='12' height='12' alt='Fixture test image'>
 <p id='load-state'>Waiting for fixture resources</p><p id='cosmetic-state'>Waiting for banner visibility</p>
 <a href='/ads/banner.js'>Open top-level fixture</a>
+<button id='probe'>Check live filtering</button><p id='probe-state'></p>
 <script defer src='/assets/app.js'></script><script defer src='/ads/banner.js'></script>
 <script defer src='/ads-news/banner.js'></script>";
+            }
+            else if (path == "/page/6")
+            {
+                content = @"<!doctype html><meta charset='utf-8'><title>Player fixture</title>
+<link rel='icon' href='data:,'><h1>Player fixture</h1>
+<p id='result'>Testing player controls</p><main></main>
+<script defer src='/assets/player.js'></script>";
+            }
+            else if (path == "/assets/player.js")
+            {
+                type = "text/javascript; charset=utf-8";
+                content = playerFixture;
             }
             else if (path == "/ads/banner.js" && document)
             {
@@ -80,6 +95,22 @@ public sealed class LightningAdBlockFixture : IDisposable
                 content = @"document.getElementById('app-state').textContent = 'Application script ran';
 const banner = document.getElementById('banner-box');
 const cosmeticState = document.getElementById('cosmetic-state');
+let probe = 0;
+document.getElementById('probe').onclick = () => {
+  const img = new Image();
+  const id = ++probe;
+  const report = () => {
+    document.getElementById('probe-state').textContent = 'Probe ' + id + (img.naturalWidth ? ' loaded' : ' blocked');
+    const late = document.createElement('p');
+    late.className = 'ad-banner';
+    late.textContent = 'Dynamic banner ' + id;
+    document.body.append(late);
+    document.getElementById('probe-state').textContent += late.checkVisibility() ? ' visible' : ' hidden';
+  };
+  img.onload = img.onerror = report;
+  // Force a new request. A decoded image reused from memory has no network event.
+  img.src = '/ads/live.png?probe=' + id;
+};
 function reportVisibility() {
   const visible = banner.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
   const description = visible ? 'Cosmetic banner visible' : 'Cosmetic banner hidden';
@@ -99,7 +130,7 @@ addEventListener('load', () => {
                 content = path == "/ads/banner.js" ? "document.getElementById('banner-state').textContent = 'Banner script ran';"
                     : "document.getElementById('news-state').textContent = 'News script ran';";
             }
-            else if (path == "/ads/banner.png")
+            else if (path == "/ads/banner.png" || path == "/ads/live.png")
             {
                 type = "image/png";
             }
@@ -165,15 +196,21 @@ function SaveAdBlockException([string]$domain) {
     ConfirmAdBlockPolicy $true $domains
 }
 
-function ReadAdBlockStats([string]$stage, $expected = $null) {
+function ReadAdBlockStats([string]$stage, $expected = $null, [long]$excepted = 0) {
     Act (Find -id adblockRefresh -kind Button)
     Start-Sleep -Milliseconds 300
     $pattern = 'Заблокировано запросов:\s*(\d+)'
+    $exceptionPattern = 'Пропущено по исключениям:\s*(\d+)'
     $reading = Await "the AdBlock counter for $stage" {
-        $label = ReadText (Find -id adblockStats)
-        if ($label -notmatch $pattern) { $label = ReadText (Find -id settings) }
-        if ($label -match $pattern) {
-            $number = [long]$Matches[1]
+        $skipped = [regex]::Match(((ReadText (Find -id adblockSkipped)) -join ' '), $exceptionPattern)
+        if (!$skipped.Success) { $skipped = [regex]::Match(((ReadText (Find -id settings)) -join ' '), $exceptionPattern) }
+        if (!$skipped.Success) { return }
+        $result.adblock_exceptions[$stage] = [long]$skipped.Groups[1].Value
+        if ($result.adblock_exceptions[$stage] -ne $excepted) { return }
+        $label = [regex]::Match(((ReadText (Find -id adblockStats)) -join ' '), $pattern)
+        if (!$label.Success) { $label = [regex]::Match(((ReadText (Find -id settings)) -join ' '), $pattern) }
+        if ($label.Success) {
+            $number = [long]$label.Groups[1].Value
             $result.adblock_counts[$stage] = $number
             if ($null -eq $expected -or $number -eq $expected) { @{ count = $number } }
         }
@@ -231,11 +268,48 @@ function TestAdBlockTopLevel {
     Pass 'A top-level navigation to the blocked subresource path still loads'
 }
 
+function TestAdBlockLive([int]$id, [int]$probe, [string]$label, [bool]$blocked) {
+    $path = "/page/$id"
+    $previous = $adBlockFixture.Hits('/ads/live.png')
+    $banner = if ($blocked) { 'hidden' } else { 'visible' }
+    $expected = if ($blocked) { "Probe $probe blocked hidden" } else { "Probe $probe loaded visible" }
+    $doc = Await "the same document adopts the new cosmetic rules for $label" {
+        $current = Find -name "Lightning AdBlock fixture $id" -kind Document
+        if ($current -and (ReadText $current) -clike "*Cosmetic banner $banner*") { $current }
+    }
+    Act (Find -id probe -kind Button -within $doc)
+    $null = Await "late image and banner for $label" { (ReadText $doc) -clike "*$expected*" }
+    $hits = $adBlockFixture.Hits('/ads/live.png') - $previous
+    $result.adblock_requests[$label] = @{ '/ads/live.png' = $hits }
+    if ($hits -ne [int](!$blocked) -or $adBlockFixture.Hits($path) -ne 1) {
+        throw "Unexpected live request count or page reload for $label"
+    }
+    Pass "AdBlock $label applies to existing banners, dynamic banners and new requests without reloading"
+}
+
+function TestAdBlockPlayer {
+    Navigate 6
+    $null = Await 'the local simulation of YouTube player controls' {
+        $doc = Find -name 'Player fixture' -kind Document
+        $doc -and (ReadText $doc) -clike '*Player simulation passed*'
+    }
+    Pass 'Local player simulation uses the production scripts and rules, no external video or account'
+}
+
 function CheckAdBlock {
-    $adBlockFixture = [LightningAdBlockFixture]::new()
+    # The local fixture uses the production scripts directly. No special-case
+    # test host or hostname override is present in the binary.
+    $rules = Get-Content -Raw "$lightning/plugins/lightning-adblock.json" | ConvertFrom-Json
+    $css = (($rules.hide + $rules.youtubeHide) -join ',') + '{display:none!important}'
+    $apply = Get-Content -Raw "$lightning/src/plugins/adblock.js"
+    $watch = Get-Content -Raw "$lightning/src/plugins/adblock-player.js"
+    $simulation = Get-Content -Raw "$PSScriptRoot/adblock-player.js"
+    $scriptText = "const apply = $apply; const watch = $watch; const css = $($css | ConvertTo-Json -Compress);`n$simulation"
+    $adBlockFixture = [LightningAdBlockFixture]::new($scriptText)
     $fixtureOrigin = "http://127.0.0.1:$($adBlockFixture.Port)"
     $baseUrl = "$fixtureOrigin/page/"
     $result.adblock_counts = [ordered]@{}
+    $result.adblock_exceptions = [ordered]@{}
     $result.adblock_requests = [ordered]@{}
     try {
         OpenBrowser
@@ -250,32 +324,37 @@ function CheckAdBlock {
         SetAdBlockEnabled $true
         ConfirmAdBlockPolicy $true
         CloseSettingsTab
+        TestAdBlockLive 1 1 'live-enabled' $true
         TestAdBlockPage 2 'enabled' $true
         TestAdBlockTopLevel
 
         OpenAdBlockSettings
-        $afterEnabled = ReadAdBlockStats 'enabled-and-top-level' ($start + 2)
+        $afterEnabled = ReadAdBlockStats 'enabled-and-top-level' ($start + 3)
         SaveAdBlockException '127.0.0.1'
         CloseSettingsTab
         TestAdBlockPage 3 'exception' $false
+        TestAdBlockLive 3 1 'live-exception' $false
 
         OpenAdBlockSettings
-        $null = ReadAdBlockStats 'exception' $afterEnabled
+        $null = ReadAdBlockStats 'exception' $afterEnabled 3
         SaveAdBlockException ''
         CloseSettingsTab
+        TestAdBlockLive 3 2 'live-exception-removed' $true
         TestAdBlockPage 4 'exception-removed' $true
 
         OpenAdBlockSettings
-        $afterRemoval = ReadAdBlockStats 'exception-removed' ($afterEnabled + 2)
+        $afterRemoval = ReadAdBlockStats 'exception-removed' ($afterEnabled + 3) 3
         SetAdBlockEnabled $false
         ConfirmAdBlockPolicy $false
         CloseSettingsTab
+        TestAdBlockLive 4 1 'live-disabled' $false
         TestAdBlockPage 5 'disabled' $false
 
         OpenAdBlockSettings
-        $null = ReadAdBlockStats 'disabled' $afterRemoval
-        Pass 'The refreshed counter increments for the two blocked subresources and stays unchanged for allowed traffic'
+        $null = ReadAdBlockStats 'disabled' $afterRemoval 3
+        Pass 'The refreshed counter includes each blocked resource once and stays unchanged for allowed traffic'
         CloseSettingsTab
+        TestAdBlockPlayer
         CloseBrowser
     } finally { $adBlockFixture.Dispose() }
 }

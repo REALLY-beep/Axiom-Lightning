@@ -12,8 +12,11 @@ use windows::Win32::{
     System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile},
     UI::{Shell::*, WindowsAndMessaging::*},
 };
-use windows_core::{BOOL, GUID, HSTRING, Interface, w};
+use windows_core::{GUID, HSTRING, Interface, w};
 use wry::WebContext;
+
+mod launch;
+pub use launch::{activate, launch_key, receive_launches};
 
 fn known(id: &GUID) -> Result<PathBuf> {
     let raw = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)? };
@@ -123,31 +126,6 @@ pub fn tray(window: &Window, title: &str) -> Result<()> {
         }
     }
     Ok(())
-}
-pub fn activate(pid: u32) -> bool {
-    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> BOOL {
-        unsafe {
-            let state = &mut *(data.0 as *mut (u32, bool));
-            let mut owner = 0;
-            GetWindowThreadProcessId(hwnd, Some(&mut owner));
-            if owner == state.0 {
-                let mut title = [0u16; 128];
-                let len = GetWindowTextW(hwnd, &mut title).max(0) as usize;
-                if String::from_utf16_lossy(&title[..len]).starts_with("Axiom Lightning") {
-                    state.1 = true;
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
-                    let _ = SetForegroundWindow(hwnd);
-                    return BOOL(0);
-                }
-            }
-            BOOL(1)
-        }
-    }
-    let mut state = (pid, false);
-    unsafe {
-        let _ = EnumWindows(Some(visit), LPARAM(&mut state as *mut _ as isize));
-    }
-    state.1
 }
 
 fn app_dir() -> Result<PathBuf> {

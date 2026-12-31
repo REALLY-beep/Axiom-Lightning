@@ -23,6 +23,7 @@ struct Tab {
     id: u64,
     url: String,
     title: String,
+    favicon: Option<String>,
     preferences: Option<Section>,
     loading: bool,
     #[cfg(feature = "network-monitor")]
@@ -38,6 +39,7 @@ impl Tab {
             id,
             url: saved.url,
             title: saved.title,
+            favicon: None,
             preferences: saved.preferences,
             loading: false,
             #[cfg(feature = "network-monitor")]
@@ -46,6 +48,17 @@ impl Tab {
             adblock: None,
             view: None,
         }
+    }
+
+    fn summary(&self) -> serde_json::Value {
+        json!({
+            "id":self.id,"title":self.title,"url":self.url,"preferences":self.preferences,
+            "loading":self.loading,"sleeping":self.sleeping()
+        })
+    }
+
+    fn change_message(&self) -> serde_json::Value {
+        json!({"type":"tab","tab":self.summary()})
     }
 
     fn sleeping(&self) -> bool {
@@ -63,6 +76,10 @@ pub struct Win {
     shown: Option<u64>,
     content: Option<Rect>,
     ready: bool,
+    maximized: std::cell::Cell<bool>,
+    minimized: std::cell::Cell<bool>,
+    #[cfg(feature = "network-monitor")]
+    last_speed: Option<(bool, u64, u64)>,
     startup: std::ops::Range<u64>,
     ui: WebView,
     pub window: Window,
@@ -87,6 +104,7 @@ impl Win {
             .build(target)?;
         let ui = view::shell(&window, &mut engine.ctx, engine.proxy.clone())?;
         let _ = crate::desktop::tray(&window, "Axiom Lightning · Нажмите для возврата");
+        crate::desktop::receive_launches(&window, engine.proxy.clone())?;
         let mut tabs: Vec<_> = pages
             .into_iter()
             .enumerate()
@@ -114,6 +132,10 @@ impl Win {
             shown: None,
             content: None,
             ready: false,
+            maximized: std::cell::Cell::new(false),
+            minimized: std::cell::Cell::new(false),
+            #[cfg(feature = "network-monitor")]
+            last_speed: None,
             startup,
             ui,
             window,
@@ -128,6 +150,7 @@ impl Win {
         ensure!(security::valid_url(&tab.url), "Недопустимый адрес");
         let page = view::page(&self.window, &mut engine.ctx, &engine.proxy, tab.id)
             .context("Не удалось создать вкладку. Проверьте версию WebView2 Runtime.")?;
+        security::permission_filter(&page, engine.deny_permissions.clone())?;
         #[cfg(feature = "network-monitor")]
         let traffic = _plugins
             .network
@@ -135,6 +158,9 @@ impl Win {
             .and_then(|m| crate::traffic::Subscription::attach(&page, m.counters.clone()).ok());
         #[cfg(feature = "adblock")]
         let adblock = _plugins.adblock.attach(&page);
+        if index != self.active || self.minimized.get() {
+            view::background(&page, true);
+        }
         page.load_url(&tab.url)?;
         #[cfg(feature = "adblock")]
         {
@@ -188,10 +214,12 @@ impl Win {
                 .and_then(|t| t.view.as_ref())
         {
             let _ = view.set_visible(false);
+            view::background(view, true);
         }
         if let Some((page, rect)) = visible {
             let _ = page.set_bounds(rect);
             if self.shown != next {
+                view::background(page, self.minimized.get());
                 let _ = page.set_visible(true);
             }
             if focus && self.overlay.is_none() {
@@ -224,16 +252,17 @@ impl Win {
         if !self.ready {
             return;
         }
-        let tabs: Vec<_> = self
-            .tabs
-            .iter()
-            .map(|t| {
-                json!({
-                    "id": t.id, "title":t.title, "url":t.url, "preferences":t.preferences,
-                    "loading":t.loading, "sleeping":t.sleeping()
-                })
-            })
-            .collect();
+        let tabs: Vec<_> = self.tabs.iter().map(Tab::summary).collect();
+        self.maximized.set(self.window.is_maximized());
+        self.set_title();
+        self.send(json!({
+            "type":"state","tabs":tabs,"active":self.tabs[self.active].id,
+            "layout":layout,"theme":theme,"search":search,"maximized":self.maximized.get(),
+            "plugins":plugins.views(tabs.len()),"networkMonitor":plugins.network_enabled()
+        }));
+    }
+
+    fn set_title(&self) {
         let active = &self.tabs[self.active];
         let title = if active.title.is_empty() {
             "Axiom Lightning".into()
@@ -241,15 +270,22 @@ impl Win {
             format!("{} — Axiom Lightning", active.title)
         };
         self.window.set_title(&title);
-        self.send(json!({
-            "type":"state","tabs":tabs,"active":active.id,
-            "layout":layout,"theme":theme,"search":search,"maximized":self.window.is_maximized(),
-            "plugins":plugins.views(tabs.len()),"networkMonitor":plugins.network_enabled()
-        }));
+    }
+
+    // Page events do not affect tab order, the active ID or registered plugins.
+    fn tab_changed(&self, index: usize) {
+        if !self.ready {
+            return;
+        }
+        if index == self.active {
+            self.set_title();
+        }
+        self.send(self.tabs[index].change_message());
     }
 }
 
 struct Engine {
+    deny_permissions: std::rc::Rc<std::cell::Cell<bool>>,
     ctx: WebContext,
     proxy: Proxy,
 }
@@ -279,12 +315,14 @@ impl Browser {
         let root = &profile.root;
         let library = crate::library::Library::open(profile)?;
         view::configure(profile.private, library.enabled("dns"));
+        let deny_permissions = std::rc::Rc::new(std::cell::Cell::new(library.deny_permissions()));
         let mut app = Self {
             library,
             root: root.to_owned(),
             updater: updates::Updater::new(session.updates.clone()),
             wins: Vec::new(),
             engine: Engine {
+                deny_permissions,
                 ctx: WebContext::new(Some(root.join("webview"))),
                 proxy,
             },
@@ -351,8 +389,11 @@ impl Browser {
                 tab.view.is_none() || tab.traffic.as_ref().is_some_and(|sub| sub.ready())
             });
             let sample = json!({"type":"network","down":available.then_some(down),"up":available.then_some(up)});
-            for win in &self.wins {
-                win.send(sample.clone());
+            for win in &mut self.wins {
+                if win.ready && win.last_speed != Some((available, down, up)) {
+                    win.send(sample.clone());
+                    win.last_speed = Some((available, down, up));
+                }
             }
         }
         Some(monitor.deadline())
@@ -365,6 +406,7 @@ impl Browser {
         }
         self.plugins.network = enabled.then(crate::plugins::network::Monitor::new);
         for win in &mut self.wins {
+            win.last_speed = None;
             for tab in &mut win.tabs {
                 tab.traffic = tab
                     .view
@@ -446,8 +488,21 @@ impl Browser {
 
     pub fn resize(&self, id: WindowId) {
         if let Some(win) = self.by_id(id) {
+            let minimized = win.window.is_minimized();
+            if win.minimized.replace(minimized) != minimized {
+                view::background(&win.ui, minimized);
+                if let Some(page) = &win.tabs[win.active].view {
+                    view::background(page, minimized);
+                }
+            }
+            if minimized {
+                return;
+            }
             view::resize_shell(&win.window, &win.ui);
-            win.snapshot(self.layout, self.theme, self.search, &self.plugins);
+            let maximized = win.window.is_maximized();
+            if win.maximized.replace(maximized) != maximized {
+                win.send(json!({"type":"window","maximized":maximized}));
+            }
         }
     }
 
@@ -464,6 +519,11 @@ impl Browser {
             return Ok(false);
         };
         let win = &mut self.wins[index];
+        let existing_tab = matches!(
+            msg,
+            Message::Shell(Command::Activate { .. })
+                | Message::Shortcut(_, Command::Activate { .. })
+        );
         let cmd = match msg {
             Message::Ai(data) => {
                 if !self.library.private {
@@ -478,6 +538,23 @@ impl Browser {
                     other.send(model.clone());
                 }
                 return Ok(false);
+            }
+            Message::Favicon(tab_id, data) => {
+                if let Some(tab) = win.tabs.iter_mut().find(|tab| tab.id == tab_id)
+                    && tab.favicon != data
+                {
+                    tab.favicon = data;
+                    let message = json!({"type":"favicon","id":tab_id,"data":tab.favicon});
+                    win.send(message);
+                }
+                return Ok(false);
+            }
+            Message::LaunchUrl(url) => {
+                ensure!(security::valid_url(&url), "Некорректный адрес");
+                win.add(SavedTab::new(&url, ""));
+                Command::Activate {
+                    id: win.tabs[win.active].id,
+                }
             }
             Message::Shell(cmd) => cmd,
             Message::DismissPopup => {
@@ -499,7 +576,7 @@ impl Browser {
                     if at == win.active {
                         win.place(true);
                     }
-                    win.snapshot(self.layout, self.theme, self.search, &self.plugins);
+                    win.tab_changed(at);
                 }
                 return Ok(false);
             }
@@ -516,9 +593,10 @@ impl Browser {
             }
             Message::Shortcut(..) | Message::Popup(..) | Message::Update(_) => return Ok(false),
             Message::Title(id, _) | Message::Load(id, _) | Message::Source(id) => {
-                let Some(tab) = win.tabs.iter_mut().find(|t| t.id == id) else {
+                let Some(at) = win.tabs.iter().position(|t| t.id == id) else {
                     return Ok(false);
                 };
+                let tab = &mut win.tabs[at];
                 match msg {
                     Message::Title(_, title) => tab.title = title,
                     Message::Load(_, started) => {
@@ -538,13 +616,13 @@ impl Browser {
                 {
                     tab.url = raw;
                 }
-                win.snapshot(self.layout, self.theme, self.search, &self.plugins);
+                win.tab_changed(at);
                 return Ok(false);
             }
         };
+        let mut selection_only = false;
         let mut all = false;
         let mut focus = false;
-        let mut address = false;
         let mut notice = None;
         if self.library.private
             && matches!(
@@ -612,7 +690,15 @@ impl Browser {
                         }
                     }
                     _ => {
-                        self.library.apply(&action, &value, &tab.title, &tab.url)?;
+                        if let Err(error) =
+                            self.library.apply(&action, &value, &tab.title, &tab.url)
+                        {
+                            win.send(self.library.status());
+                            return Err(error);
+                        }
+                        self.engine
+                            .deny_permissions
+                            .set(self.library.deny_permissions());
                         if action == "install_site" {
                             win.notice("Ярлык приложения создан на рабочем столе");
                         }
@@ -633,6 +719,10 @@ impl Browser {
                 return Ok(false);
             }
             Command::Ready => {
+                #[cfg(feature = "network-monitor")]
+                {
+                    win.last_speed = None;
+                }
                 if !win.ready {
                     let _ = self.engine.proxy.send_event((id, Message::WakeNext));
                 }
@@ -640,11 +730,24 @@ impl Browser {
                 win.window.set_visible(true);
                 let _ = win.ui.focus();
                 win.snapshot(self.layout, self.theme, self.search, &self.plugins);
+                for tab in &win.tabs {
+                    if let Some(data) = &tab.favicon {
+                        win.send(json!({"type":"favicon","id":tab.id,"data":data}));
+                    }
+                }
                 win.send(self.updater.state());
                 win.send(self.library.status());
                 if !self.library.private {
-                    win.send(crate::agent::status(&self.root));
-                    crate::agent::panel::refresh(&self.root, self.engine.proxy.clone(), id, None);
+                    if self.root.join("agent-policy.json").is_file() {
+                        crate::agent::panel::refresh(
+                            &self.root,
+                            self.engine.proxy.clone(),
+                            id,
+                            None,
+                        );
+                    } else {
+                        win.send(json!({"type":"ai_tabs","enabled":false,"sessions":[]}));
+                    }
                 }
                 #[cfg(feature = "adblock")]
                 win.send(self.plugins.adblock.status());
@@ -779,8 +882,17 @@ impl Browser {
             }
             Command::NewTab => {
                 win.add(SavedTab::default());
-                focus = true;
-                address = true;
+                // Opening a blank tab never changes existing pages. Update
+                // badges and focus in one notification, even with many tabs.
+                win.place(true);
+                if win.ready {
+                    win.set_title();
+                    win.send(json!({
+                        "type":"created", "tab":win.tabs[win.active].summary(),
+                        "plugins":self.plugins.views(win.tabs.len())
+                    }));
+                }
+                return Ok(false);
             }
             Command::Preferences { section } => {
                 if let Some(at) = win.tabs.iter().position(|t| t.preferences.is_some()) {
@@ -798,6 +910,7 @@ impl Browser {
                     return Ok(false);
                 };
                 win.active = at;
+                selection_only = existing_tab;
                 focus = true;
             }
             Command::CloseTab { id } => {
@@ -887,15 +1000,15 @@ impl Browser {
             win.notice(&format!("{err:#}"));
         }
         win.place(focus);
-        if all {
+        if selection_only {
+            win.set_title();
+            win.send(json!({"type":"selected","tab":win.tabs[win.active].summary()}));
+        } else if all {
             for other in &self.wins {
                 other.snapshot(self.layout, self.theme, self.search, &self.plugins);
             }
         } else {
             win.snapshot(self.layout, self.theme, self.search, &self.plugins);
-        }
-        if address {
-            self.wins[index].focus_address();
         }
         if let Some(text) = notice {
             self.wins[index].notice(&text);
@@ -910,5 +1023,32 @@ impl Browser {
         }
         self.wins.remove(index);
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_event_contains_exactly_one_tab() {
+        // Same payload as a full state row, independent of the other tabs.
+        for count in [10, 100] {
+            let tabs: Vec<_> = (1..=count)
+                .map(|id| {
+                    Tab::new(
+                        id,
+                        SavedTab::new(&format!("https://example.org/page/{id}"), "Example"),
+                    )
+                })
+                .collect();
+            let all: Vec<_> = tabs.iter().map(Tab::summary).collect();
+            let delta = tabs[0].change_message();
+            assert_eq!(delta, json!({"type":"tab","tab":all[0]}));
+            let list_bytes = serde_json::to_vec(&all).unwrap().len();
+            let event_bytes = serde_json::to_vec(&delta).unwrap().len();
+            assert!(event_bytes * (count as usize) < list_bytes * 2);
+            println!("{count} tabs: list {list_bytes} B, event {event_bytes} B");
+        }
     }
 }

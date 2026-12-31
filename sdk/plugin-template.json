@@ -18,7 +18,8 @@
     "toolbar": [
       {
         "command": "remind",
-        "label": "Пауза"
+        "label": "Пауза",
+        "icon": "timer"
       }
     ]
   }
