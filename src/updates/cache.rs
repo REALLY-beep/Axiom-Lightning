@@ -1,42 +1,40 @@
-//! One verified candidate per profile. A partial download is never an installer.
-use super::{MAX_EXE, Package, install};
+//! Persist one fully verified v2 candidate per profile. A partial download is
+//! never an installer, and the exact GitHub tag plus kind survive a restart.
+use super::{MAX_FRAME, Package, PackageKind, install, parse_tag};
 use std::{
     fs::{self, File},
-    io::{Read, Write},
     path::Path,
 };
 
 const NAME: &str = "pending-update.bin";
 
-pub(super) fn load(root: &Path, version: &str, msi: bool) -> Option<Package> {
+pub(super) fn load(root: &Path, tag: &str, kind: PackageKind, repair: bool) -> Option<Package> {
     let path = root.join(NAME);
-    let meta = path.symlink_metadata().ok()?;
-    if !meta.is_file() || !(65..=(MAX_EXE + 64) as u64).contains(&meta.len()) {
+    let file = install::pinned(&path).ok()?;
+    if file.metadata().ok()?.len() > MAX_FRAME as u64 {
         return None;
     }
-    let mut input = File::open(path).ok()?.take((MAX_EXE + 65) as u64);
-    let mut signature = vec![0; 64];
-    input.read_exact(&mut signature).ok()?;
-    let mut bytes = Vec::new();
-    input.read_to_end(&mut bytes).ok()?;
-    install::validate(&bytes, version, &signature, msi).ok()?;
-    Some(Package {
-        bytes,
-        signature,
-        version: version.to_owned(),
-        msi,
-    })
+    let pkg = Package::read_frame(&file).ok()?;
+    let (version, _) = parse_tag(tag)?;
+    if pkg.tag != tag
+        || pkg.kind != kind
+        || pkg.version != version
+        || pkg.repair != (repair && version == super::CURRENT)
+    {
+        return None;
+    }
+    Some(pkg)
 }
 
-pub(super) fn store(root: &Path, pkg: &Package) -> std::io::Result<()> {
+pub(super) fn store(root: &Path, pkg: &Package) -> anyhow::Result<()> {
     let tmp = root.join("pending-update.part");
     let _ = fs::remove_file(&tmp);
     let mut writer = File::create_new(&tmp)?;
-    writer.write_all(&pkg.signature)?;
-    writer.write_all(&pkg.bytes)?;
+    pkg.write_frame(&mut writer)?;
     writer.sync_all()?;
     drop(writer);
-    fs::rename(tmp, root.join(NAME))
+    fs::rename(tmp, root.join(NAME))?;
+    Ok(())
 }
 
 pub(super) fn clear(root: &Path) {
@@ -47,13 +45,14 @@ pub(super) fn clear(root: &Path) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     #[test]
-    fn corrupted_cache_is_ignored() {
+    fn corrupted_or_legacy_cache_is_ignored() {
         let root = tempfile::tempdir().unwrap();
-        std::fs::write(root.path().join(super::NAME), [0; 512]).unwrap();
-        assert!(super::load(root.path(), "9.9.9", false).is_none());
-        assert!(super::load(root.path(), "9.9.9", true).is_none());
-        super::clear(root.path());
-        assert!(!root.path().join(super::NAME).exists());
+        std::fs::write(root.path().join(NAME), [0; 512]).unwrap();
+        assert!(load(root.path(), "v9.9.9", PackageKind::Portable, false).is_none());
+        assert!(load(root.path(), "v9.9.9", PackageKind::Msi, false).is_none());
+        clear(root.path());
+        assert!(!root.path().join(NAME).exists());
     }
 }

@@ -6,12 +6,12 @@ directories. Only the public X || Y hex string belongs in the build environment.
   $env:LIGHTNING_UPDATE_PUBLIC_KEY = ./sign-release.ps1 -Initialize   # once
   $env:LIGHTNING_UPDATE_PUBLIC_KEY = ./sign-release.ps1 -PublicKey    # subsequent builds
   cargo build --release --locked
-  ./sign-release.ps1 -Exe ./target/release/axiom-lightning.exe -Version 0.1.2
 
-For local tests, use a disposable copy of the EXE. This returns a one-time public
-key and writes only the adjacent .sig. The private key is discarded on exit.
-
-  ./sign-release.ps1 -TestOnly -Exe ./target/test/axiom-lightning.exe -Version 0.1.2
+Sign the versioned EXE, MSI, full portable update and release descriptor.
+-Exe also accepts an array (alias -Msi or -Asset). Legacy single-file signing
+continues to work. For a disposable fixture, -TestOnly -Exe @($exe,$msi,$lpkg,$descriptor)
+signs the entire set with one in-memory, one-use key and returns only its
+public key. The private key is discarded on exit.
 #>
 using namespace System.Security.Cryptography
 
@@ -26,17 +26,119 @@ param(
     [string]$KeyPath = (Join-Path $env:LOCALAPPDATA 'AxiomLightning/Publisher/update-p256.dpapi'),
     [Parameter(Mandatory, ParameterSetName = 'Sign')]
     [Parameter(Mandatory, ParameterSetName = 'Test')]
-    [Alias('Msi')][string]$Exe,
+    [Alias('Msi','Asset')][string[]]$Exe,
     [Parameter(Mandatory, ParameterSetName = 'Sign')]
     [Parameter(Mandatory, ParameterSetName = 'Test')]
-    # Full SemVer release version (for example 0.3.0-beta.1). MSI ProductVersion
-    # uses the numeric core while the signature covers this full string.
+    # Full SemVer, including the optional prerelease label.
     [ValidatePattern('\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?\z')]
     [string]$Version
 )
 $ErrorActionPreference = 'Stop'
-$productVersion = ($Version -split '-', 2)[0]
 if (!$IsWindows) { throw 'Windows is required.' }
+. "$PSScriptRoot/installer/package-format.ps1"
+$productVersion = ($Version -split '-', 2)[0]
+
+function Confirm-LightningExeForSigning($Artifact,[byte[]]$Bytes) {
+    $info=$Artifact.VersionInfo
+    if ($Artifact.Name -cne 'axiom-lightning.exe' -or $info.ProductName -cne 'Axiom Lightning' -or
+        $info.ProductVersion -notin @($Version, "$Version.0") -or $Bytes.Length -lt 64) {
+        throw 'Product or version mismatch.'
+    }
+    $pe = [BitConverter]::ToUInt32($Bytes, 0x3c)
+    if ($pe -gt $Bytes.Length-26 -or [BitConverter]::ToUInt16($Bytes, 0) -ne 0x5a4d -or
+        [BitConverter]::ToUInt32($Bytes, [int]$pe) -ne 0x4550 -or
+        [BitConverter]::ToUInt16($Bytes, [int]$pe + 4) -ne 0x8664 -or
+        [BitConverter]::ToUInt16($Bytes, [int]$pe + 24) -ne 0x20b) {
+        throw 'Expected a Windows x64 executable.'
+    }
+}
+function Confirm-LightningMsiForSigning($Artifact) {
+    $engine = New-Object -ComObject WindowsInstaller.Installer
+    $db = $engine.OpenDatabase($Artifact.FullName,0)
+    $summary = $db.SummaryInformation(0)
+    $view=$null
+    try {
+        $view = $db.OpenView('SELECT * FROM Property')
+        $null = $view.Execute()
+        $props = @{}
+        while ($row = $view.Fetch()) { $props[$row.StringData(1)] = $row.StringData(2) }
+        $null = $view.Close()
+        if ($props.ProductName -cne 'Axiom Lightning' -or $props.ProductVersion -cne $productVersion -or
+            $props.FullVersion -cne $Version -or
+            $props.UpgradeCode -ne '{52C0F4B2-ADCE-43EF-98FE-C90BE69F0194}' -or
+            $summary.Property(7) -notlike 'x64;*') {
+            throw 'Unexpected MSI product, platform, channel or version.'
+        }
+    } finally {
+        foreach ($obj in $view,$summary,$db,$engine) {
+            if ($obj) { $null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($obj) }
+        }
+    }
+}
+function Confirm-LightningPortableExe($Package,$Directory) {
+    $standalone=Get-Item -LiteralPath (Join-Path $Directory 'axiom-lightning.exe') -Force
+    Confirm-LightningNoLink $standalone
+    Confirm-LightningSize ([long]$standalone.Length) $script:LightningFileLimit 'standalone EXE'
+    $bytes=[IO.File]::ReadAllBytes($standalone.FullName)
+    Confirm-LightningExeForSigning $standalone $bytes
+    $entry=@($Package.Manifest.files|Where-Object path -ceq 'axiom-lightning.exe')
+    if ($entry.Count -ne 1 -or $entry[0].size -ne $bytes.Length -or
+        $entry[0].sha256 -cne (Get-LightningBytesHash $bytes)) {
+        throw 'Standalone executable differs from portable package'
+    }
+}
+function Get-LightningSigningInput([string]$Path) {
+    $artifact=Get-Item -LiteralPath $Path -Force
+    Confirm-LightningNoLink $artifact
+    switch -CaseSensitive ($artifact.Name) {
+        'axiom-lightning.exe' {$domain='update-v1';$limit=$script:LightningFileLimit;break}
+        "Axiom-Lightning-Setup-$Version-x64.msi" {$domain='msi-v1';$limit=$script:LightningFileLimit;break}
+        "Axiom-Lightning-Update-$Version-x64.lpkg" {$domain='lpkg-v2';$limit=$script:LightningBundleLimit;break}
+        "Axiom-Lightning-Update-$Version-x64.manifest.json" {$domain='manifest-v2';$limit=$script:LightningManifestLimit;break}
+        default {throw 'Unexpected asset name.'}
+    }
+    Confirm-LightningSize ([long]$artifact.Length) $limit $artifact.Name
+    $outputPath=$artifact.FullName+'.sig'
+    if (Test-Path -LiteralPath $outputPath) { throw "Signature already exists: $outputPath" }
+    # Hold a read-only handle so the bytes cannot be replaced between metadata
+    # checks and hashing. The signature is over the raw artifact bytes.
+    $inputFile=[IO.File]::Open($artifact.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try {
+        $bytes=Read-LightningExact $inputFile ([int]$inputFile.Length)
+        switch ($domain) {
+            'update-v1' { Confirm-LightningExeForSigning $artifact $bytes }
+            'msi-v1' { Confirm-LightningMsiForSigning $artifact }
+            'lpkg-v2' {
+                $package=Read-LightningPortablePackage $artifact.FullName $Version
+                Confirm-LightningPortableExe $package $artifact.DirectoryName
+            }
+            'manifest-v2' {
+                $descriptor=Confirm-LightningReleaseDescriptor $artifact.FullName $Version
+                Confirm-LightningPortableExe $descriptor.Portable $artifact.DirectoryName
+                Confirm-LightningMsiForSigning (Get-Item -LiteralPath (Join-Path $artifact.DirectoryName $descriptor.Descriptor.artifacts.msi.name))
+            }
+        }
+        $hash=[IncrementalHash]::CreateHash([HashAlgorithmName]::SHA256)
+        try {
+            $prefix='Axiom Lightning/windows-x64/'+$domain+[char]0+$Version+[char]0
+            $hash.AppendData([Text.Encoding]::ASCII.GetBytes($prefix))
+            $hash.AppendData($bytes)
+            $digest=$hash.GetHashAndReset()
+        } finally { $hash.Dispose() }
+        return @{Output=$outputPath;Digest=$digest}
+    } finally { $inputFile.Dispose() }
+}
+
+$inputs=[Collections.Generic.List[object]]::new()
+if (!$Initialize -and !$PublicKey) {
+    $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($path in $Exe) {
+        $input=Get-LightningSigningInput $path
+        if (!$seen.Add($input.Output)) { throw 'Duplicate signing asset' }
+        $inputs.Add($input)
+    }
+    if (!$inputs.Count) { throw 'No signing assets' }
+}
 if (!$TestOnly) {
     $KeyPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($KeyPath)
     $root = if (Test-Path -LiteralPath "$PSScriptRoot/../Cargo.toml") {
@@ -46,7 +148,6 @@ if (!$TestOnly) {
         throw 'Select a key path outside the source tree.'
     }
 }
-
 $key = [ECDsa]::Create([ECCurve+NamedCurves]::nistP256)
 try {
     $scope = [DataProtectionScope]::CurrentUser
@@ -75,67 +176,15 @@ try {
     if (!$TestOnly -and $env:LIGHTNING_UPDATE_PUBLIC_KEY -ne $hex) {
         throw 'Set LIGHTNING_UPDATE_PUBLIC_KEY from -PublicKey before building and signing.'
     }
-
-    $artifact = Get-Item -LiteralPath $Exe
-    $isSetup = $artifact.Name -ceq "Axiom-Lightning-Setup-$Version-x64.msi"
-    if (!$isSetup -and $artifact.Name -cne 'axiom-lightning.exe') { throw 'Unexpected asset name.' }
-    if ($artifact.LinkType -or $artifact.Length -gt 32MB) { throw 'Unexpected asset type or size.' }
-    $inputFile = [IO.File]::OpenRead($artifact.FullName)
-    try {
-        $bytes = [IO.File]::ReadAllBytes($artifact.FullName)
-        if ($isSetup) {
-            $engine = New-Object -ComObject WindowsInstaller.Installer
-            $db = $engine.OpenDatabase($artifact.FullName,0)
-            $summary = $db.SummaryInformation(0)
-            try {
-                $view = $db.OpenView('SELECT * FROM Property')
-                $null = $view.Execute()
-                $props = @{}
-                while ($row = $view.Fetch()) { $props[$row.StringData(1)] = $row.StringData(2) }
-                $null = $view.Close()
-                if ($props.ProductName -cne 'Axiom Lightning' -or $props.ProductVersion -cne $productVersion -or
-                    $props.FullVersion -cne $Version -or
-                    $props.UpgradeCode -ne '{52C0F4B2-ADCE-43EF-98FE-C90BE69F0194}' -or
-                    $summary.Property(7) -notlike 'x64;*') {
-                    throw 'Unexpected MSI product, platform, channel or version.'
-                }
-            } finally {
-                foreach ($obj in $view,$summary,$db,$engine) {
-                    if ($obj) { $null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($obj) }
-                }
-            }
-            $domain = 'msi-v1'
-        } else {
-            $domain = 'update-v1'
-            $info = $artifact.VersionInfo
-            if ($info.ProductName -cne 'Axiom Lightning' -or $info.ProductVersion -notin @($Version, "$Version.0")) {
-                throw 'Product or version mismatch.'
-            }
-            $pe = [BitConverter]::ToUInt32($bytes, 0x3c)
-            if ([BitConverter]::ToUInt16($bytes, 0) -ne 0x5a4d -or
-                [BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550 -or
-                [BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664 -or
-                [BitConverter]::ToUInt16($bytes, $pe + 24) -ne 0x20b) {
-                throw 'Expected a Windows x64 executable.'
-            }
-        }
-        # Keep this domain and field order in sync with src/updates/signature.rs.
-        $hash = [IncrementalHash]::CreateHash([HashAlgorithmName]::SHA256)
-        try {
-            $hash.AppendData([Text.Encoding]::ASCII.GetBytes("Axiom Lightning/windows-x64/$domain`0$Version`0"))
-            $hash.AppendData($bytes)
-            $digest = $hash.GetHashAndReset()
-        } finally { $hash.Dispose() }
-        $format = [DSASignatureFormat]::IeeeP1363FixedFieldConcatenation
-        $signature = $key.SignHash($digest, $format)
-        if ($signature.Length -ne 64 -or !$key.VerifyHash($digest, $signature, $format)) {
+    $format=[DSASignatureFormat]::IeeeP1363FixedFieldConcatenation
+    foreach ($input in $inputs) {
+        $signature=$key.SignHash($input.Digest,$format)
+        if ($signature.Length -ne 64 -or !$key.VerifyHash($input.Digest,$signature,$format)) {
             throw 'Signature self-check failed.'
         }
-        $outputPath = $artifact.FullName + '.sig'
-        $outputFile = [IO.File]::Open($outputPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-        try { $outputFile.Write($signature, 0, $signature.Length) }
-        finally { $outputFile.Dispose() }
-        if ($TestOnly) { return $hex }
-        return $outputPath
-    } finally { $inputFile.Dispose() }
+        $outputFile=[IO.File]::Open($input.Output,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        try { $outputFile.Write($signature,0,$signature.Length) } finally { $outputFile.Dispose() }
+        if (!$TestOnly) { Write-Output $input.Output }
+    }
+    if ($TestOnly) { return $hex }
 } finally { $key.Dispose() }

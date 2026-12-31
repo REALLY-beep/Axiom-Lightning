@@ -92,6 +92,9 @@ function Test-LightningUpgrade {
     $version = @(Get-Content -LiteralPath "$lightning/Cargo.toml" -TotalCount 8 |
         Select-String -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)"$')[0].Matches[0].Groups[1].Value
     if (!$version) { throw 'Cannot read the release version from Cargo.toml' }
+    if ($version -notin '0.2.0','0.2.1','0.2.2','0.3.0-beta.1') {
+        throw 'Historical legacy-only smoke fixture: use the beta.1 checkpoint or the v2 QA scripts described in qa/README.md.'
+    }
     $releaseVersion = (Get-Item -LiteralPath $releaseExe).VersionInfo.ProductVersion
     if ($releaseVersion -notin @($version, "$version.0")) {
         throw "Expected the $version release build, found $releaseVersion"

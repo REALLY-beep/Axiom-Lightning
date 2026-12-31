@@ -1,10 +1,12 @@
 //! Update source and publisher identity are part of the binary, never supplied by a site.
+mod bundle;
 mod cache;
 pub(crate) mod companions;
 mod http;
 pub mod install;
 mod msi;
 mod signature;
+mod transaction;
 
 use crate::view::{Message, Proxy};
 use anyhow::{Context, Result};
@@ -19,7 +21,9 @@ pub const MAX_EXE: usize = 32 * 1024 * 1024;
 const REPO: &str = "REALLY-beep/Axiom-Lightning";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const DAY: u64 = 86_400;
+#[cfg(test)]
 const EXE: &str = "axiom-lightning.exe";
+#[cfg(test)]
 const SIG: &str = "axiom-lightning.exe.sig";
 
 // Bounds keep tags, MSI asset names and the helper's 1-byte version length
@@ -210,6 +214,8 @@ pub struct Preferences {
     pub channel: UpdateChannel,
     last_check: u64,
     offered_tag: Option<String>,
+    #[serde(default)]
+    repair_needed: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -218,6 +224,7 @@ impl Default for Preferences {
             channel: UpdateChannel::default(),
             last_check: 0,
             offered_tag: None,
+            repair_needed: false,
         }
     }
 }
@@ -247,12 +254,179 @@ struct Asset {
     state: String,
 }
 
-pub struct Package {
-    pub bytes: Vec<u8>,
-    pub msi: bool,
-    pub signature: Vec<u8>,
-    pub version: String,
+pub(super) const MANIFEST_FILE: &str = "release-manifest.json";
+pub(super) const MAX_FRAME: usize = bundle::MAX_BUNDLE + bundle::MAX_MANIFEST + 512;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PackageKind {
+    Msi = 1,
+    Portable = 2,
 }
+impl PackageKind {
+    fn from_msi(msi: bool) -> Self {
+        if msi { Self::Msi } else { Self::Portable }
+    }
+    fn limit(self) -> usize {
+        match self {
+            Self::Msi => MAX_EXE,
+            Self::Portable => bundle::MAX_BUNDLE,
+        }
+    }
+    fn domain(self) -> signature::Domain {
+        match self {
+            Self::Msi => signature::Domain::Msi,
+            Self::Portable => signature::Domain::Portable,
+        }
+    }
+}
+
+pub struct Package {
+    pub(super) bytes: Vec<u8>,
+    pub(super) kind: PackageKind,
+    pub(super) signature: Vec<u8>,
+    pub version: String,
+    pub(super) tag: String,
+    pub(super) manifest: Vec<u8>,
+    pub(super) manifest_signature: Vec<u8>,
+    pub(super) repair: bool,
+}
+
+impl Package {
+    pub(super) fn validate(&self) -> Result<bundle::ReleaseManifest> {
+        let (number, _) = parse_tag(&self.tag).context("Недопустимый тег")?;
+        anyhow::ensure!(
+            number == self.version
+                && if self.repair {
+                    number == CURRENT
+                } else {
+                    newer(number)
+                },
+            "Недопустимая версия обновления"
+        );
+        anyhow::ensure!(
+            !self.bytes.is_empty()
+                && self.bytes.len() <= self.kind.limit()
+                && !self.manifest.is_empty()
+                && self.manifest.len() <= bundle::MAX_MANIFEST,
+            "Недопустимый размер обновления"
+        );
+        signature::verify_domain(
+            &self.manifest,
+            &self.version,
+            &self.manifest_signature,
+            signature::Domain::Manifest,
+        )?;
+        let release = bundle::parse_release_manifest(&self.manifest, &self.version)?;
+        let artifact = match self.kind {
+            PackageKind::Portable => &release.artifacts.portable,
+            PackageKind::Msi => &release.artifacts.msi,
+        };
+        bundle::verify_digest(&self.bytes, artifact.size, &artifact.sha256)?;
+        signature::verify_domain(
+            &self.bytes,
+            &self.version,
+            &self.signature,
+            self.kind.domain(),
+        )?;
+        match self.kind {
+            PackageKind::Portable => {
+                let parsed = bundle::parse_bundle(&self.bytes, &self.version)?;
+                parsed.match_release(&release)?;
+                let index = parsed
+                    .manifest
+                    .files
+                    .iter()
+                    .position(|f| f.path == "axiom-lightning.exe")
+                    .context("В комплекте нет EXE")?;
+                anyhow::ensure!(
+                    install::is_x64_exe(parsed.data[index]),
+                    "Ожидается Windows x64 EXE"
+                );
+            }
+            PackageKind::Msi => anyhow::ensure!(
+                self.bytes
+                    .starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
+                "Ожидается установщик Windows"
+            ),
+        }
+        Ok(release)
+    }
+
+    /// Persistent cache and local helper use the same bounded, versioned frame.
+    /// The exact GitHub tag (including leading v) is retained separately.
+    pub(super) fn write_frame(&self, mut out: impl std::io::Write) -> Result<()> {
+        anyhow::ensure!(
+            self.version.len() <= MAX_VERSION_LEN
+                && self.tag.len() <= MAX_VERSION_LEN + 1
+                && self.signature.len() == 64
+                && self.manifest_signature.len() == 64
+                && self.manifest.len() <= bundle::MAX_MANIFEST
+                && self.bytes.len() <= self.kind.limit(),
+            "Недопустимый пакет"
+        );
+        out.write_all(&[
+            0xA2,
+            self.kind as u8,
+            u8::from(self.repair),
+            self.version.len() as u8,
+            self.tag.len() as u8,
+        ])?;
+        out.write_all(&(self.manifest.len() as u32).to_le_bytes())?;
+        out.write_all(&(self.bytes.len() as u64).to_le_bytes())?;
+        out.write_all(&self.signature)?;
+        out.write_all(&self.manifest_signature)?;
+        out.write_all(self.version.as_bytes())?;
+        out.write_all(self.tag.as_bytes())?;
+        out.write_all(&self.manifest)?;
+        out.write_all(&self.bytes)?;
+        Ok(())
+    }
+
+    pub(super) fn read_frame(mut input: impl std::io::Read) -> Result<Self> {
+        let mut header = [0u8; 17];
+        input.read_exact(&mut header)?;
+        anyhow::ensure!(
+            header[0] == 0xA2 && header[2] <= 1,
+            "Неверный протокол обновления"
+        );
+        let kind = match header[1] {
+            1 => PackageKind::Msi,
+            2 => PackageKind::Portable,
+            _ => anyhow::bail!("Неверный тип комплекта"),
+        };
+        let repair = header[2] == 1;
+        let vlen = header[3] as usize;
+        let tlen = header[4] as usize;
+        let mlen = u32::from_le_bytes(header[5..9].try_into().unwrap()) as usize;
+        let plen = usize::try_from(u64::from_le_bytes(header[9..17].try_into().unwrap()))?;
+        anyhow::ensure!(
+            (1..=MAX_VERSION_LEN).contains(&vlen)
+                && (1..=MAX_VERSION_LEN + 1).contains(&tlen)
+                && (1..=bundle::MAX_MANIFEST).contains(&mlen)
+                && (1..=kind.limit()).contains(&plen),
+            "Неверный размер комплекта"
+        );
+        let mut take = |len| -> Result<Vec<u8>> {
+            let mut bytes = vec![0u8; len];
+            input.read_exact(&mut bytes)?;
+            Ok(bytes)
+        };
+        let package = Self {
+            kind,
+            repair,
+            signature: take(64)?,
+            manifest_signature: take(64)?,
+            version: String::from_utf8(take(vlen)?)?,
+            tag: String::from_utf8(take(tlen)?)?,
+            manifest: take(mlen)?,
+            bytes: take(plen)?,
+        };
+        anyhow::ensure!(input.read(&mut [0u8; 1])? == 0, "Лишние данные комплекта");
+        package.validate()?;
+        Ok(package)
+    }
+}
+
 pub enum Outcome {
     Empty,
     Current,
@@ -262,36 +436,57 @@ pub enum Outcome {
 }
 
 fn names(v: &str, msi: bool) -> (String, String) {
-    if msi {
-        let file = format!("Axiom-Lightning-Setup-{v}-x64.msi");
-        let sig = format!("{file}.sig");
-        (file, sig)
+    let file = if msi {
+        format!("Axiom-Lightning-Setup-{v}-x64.msi")
     } else {
-        (EXE.into(), SIG.into())
-    }
+        format!("Axiom-Lightning-Update-{v}-x64.lpkg")
+    };
+    let sig = format!("{file}.sig");
+    (file, sig)
+}
+
+fn manifest_names(v: &str) -> (String, String) {
+    let file = format!("Axiom-Lightning-Update-{v}-x64.manifest.json");
+    let sig = format!("{file}.sig");
+    (file, sig)
 }
 
 fn has_uploaded(item: &Release, name: &str, valid: impl Fn(usize) -> bool) -> bool {
-    item.assets
-        .iter()
-        .any(|a| a.name == name && a.state == "uploaded" && valid(a.size))
+    // Duplicate same-name assets are ambiguous and cannot select a candidate.
+    let mut matched = item.assets.iter().filter(|a| a.name == name);
+    matched
+        .next()
+        .is_some_and(|a| a.state == "uploaded" && valid(a.size))
+        && matched.next().is_none()
 }
 
 fn complete(item: &Release, msi: bool, version: &str) -> bool {
     let (file, sig) = names(version, msi);
+    let (manifest, manifest_sig) = manifest_names(version);
     has_uploaded(item, &sig, |size| size == 64)
-        && has_uploaded(item, &file, |size| (1..=MAX_EXE).contains(&size))
+        && has_uploaded(item, &file, |size| {
+            (1..=PackageKind::from_msi(msi).limit()).contains(&size)
+        })
+        && has_uploaded(item, &manifest_sig, |size| size == 64)
+        && has_uploaded(item, &manifest, |size| {
+            (1..=bundle::MAX_MANIFEST).contains(&size)
+        })
 }
 
-/// Selects the highest complete release from the GitHub releases list that is
-/// allowed on the active channel and strictly newer than the running build.
-fn inspect(raw: &[u8], msi: bool, channel: UpdateChannel) -> Result<Outcome> {
+/// Select only a complete signed whole-package release. A repair may offer
+/// the running exact version even if it is a prerelease on Stable.
+fn inspect_version(raw: &[u8], msi: bool, channel: UpdateChannel, repair: bool) -> Result<Outcome> {
     let releases: Vec<Release> = serde_json::from_slice(raw)?;
     if releases.is_empty() {
-        return Ok(Outcome::Empty);
+        return Ok(if repair {
+            Outcome::Error("Полный комплект текущей версии пока недоступен.")
+        } else {
+            Outcome::Empty
+        });
     }
     let current = parse_version(CURRENT).context("Некорректная текущая версия")?;
-    let mut best: Option<(&str, Version, &str)> = None;
+    let mut best: Option<(Version, &str)> = None;
+    let mut incomplete = false;
     for item in &releases {
         if item.draft {
             continue;
@@ -299,32 +494,49 @@ fn inspect(raw: &[u8], msi: bool, channel: UpdateChannel) -> Result<Outcome> {
         let Some((version, parsed)) = parse_tag(&item.tag_name) else {
             continue;
         };
-        if !channel.allows(&parsed)
-            || (channel == UpdateChannel::Stable && item.prerelease)
-            || parsed <= current
+        let same_repair = repair && parsed == current;
+        if !same_repair
+            && (!channel.allows(&parsed)
+                || (channel == UpdateChannel::Stable && item.prerelease)
+                || parsed <= current)
         {
             continue;
         }
         if !complete(item, msi, version) {
+            incomplete = true;
             continue;
         }
-        if best.as_ref().is_none_or(|(_, top, _)| parsed > *top) {
-            best = Some((version, parsed, item.tag_name.as_str()));
+        if best.as_ref().is_none_or(|(top, _)| parsed > *top) {
+            best = Some((parsed, item.tag_name.as_str()));
         }
     }
     Ok(match best {
-        Some((_, _, tag)) => Outcome::Available(tag.to_owned()),
+        Some((_, tag)) => Outcome::Available(tag.to_owned()),
+        None if repair => {
+            Outcome::Error("Полный подписанный комплект текущей версии пока недоступен.")
+        }
+        None if incomplete => {
+            Outcome::Error("Новый выпуск ещё не содержит полный подписанный комплект.")
+        }
         None => Outcome::Current,
     })
 }
 
-fn check(msi: bool, channel: UpdateChannel) -> Result<Outcome> {
+#[cfg(test)]
+fn inspect(raw: &[u8], msi: bool, channel: UpdateChannel) -> Result<Outcome> {
+    inspect_version(raw, msi, channel, false)
+}
+
+fn check(msi: bool, channel: UpdateChannel, repair: bool) -> Result<Outcome> {
     match http::get(
         &format!("/repos/{REPO}/releases?per_page=30"),
         1024 * 1024,
         true,
     )? {
-        Some(bytes) => inspect(&bytes, msi, channel),
+        Some(bytes) => inspect_version(&bytes, msi, channel, repair),
+        None if repair => Ok(Outcome::Error(
+            "Полный комплект текущей версии пока недоступен.",
+        )),
         None => Ok(Outcome::Empty),
     }
 }
@@ -360,106 +572,132 @@ fn fetch_asset(url: &str, limit: usize) -> Result<Option<Vec<u8>>> {
     }
 }
 
-fn download(tag: &str, msi: bool, channel: UpdateChannel) -> Result<Outcome> {
-    let Some((version, parsed)) = parse_tag(tag) else {
-        return Ok(Outcome::Error("Недопустимый тег обновления."));
-    };
-    if !channel.allows(&parsed) {
-        return Ok(Outcome::Error(
-            "Этот выпуск недоступен для выбранного канала обновлений.",
-        ));
-    }
-    if !is_newer(&parsed) {
-        return Ok(Outcome::Error("Эта версия не новее установленной."));
-    }
-    let (file, sig) = names(version, msi);
-    let sig_url = download_url(tag, &sig)?;
-    let file_url = download_url(tag, &file)?;
-    let signature = match fetch_asset(&sig_url, 64)? {
-        Some(bytes) => bytes,
-        None => {
-            return Ok(Outcome::Error(
-                "В релизе нет файла подписи обновления. Повторите проверку обновлений.",
-            ));
-        }
-    };
-    let bytes = match fetch_asset(&file_url, MAX_EXE)? {
-        Some(bytes) => bytes,
-        None => {
-            return Ok(Outcome::Error(
-                "В релизе нет нужного файла обновления. Повторите проверку обновлений.",
-            ));
-        }
-    };
-    if install::validate(&bytes, version, &signature, msi).is_err() {
-        return Ok(Outcome::Error(
-            "Проверка подписи или формата обновления не пройдена. Установка заблокирована.",
-        ));
-    }
-    Ok(Outcome::Ready(Package {
-        bytes,
-        msi,
-        signature,
-        version: version.to_owned(),
-    }))
+fn allowed_for(tag: &str, channel: UpdateChannel, repair: bool) -> bool {
+    (repair && parse_tag(tag).is_some_and(|(v, _)| v == CURRENT)) || offer_allowed(tag, channel)
 }
 
-// This runs outside the windows event loop. Never install as a side effect of
-// recovering a cache entry, a daily check or an explicit retry.
+fn download_kind(tag: &str, msi: bool, channel: UpdateChannel, repair: bool) -> Result<Outcome> {
+    let Some((version, _)) = parse_tag(tag) else {
+        return Ok(Outcome::Error("Недопустимый тег обновления."));
+    };
+    if !allowed_for(tag, channel, repair) {
+        return Ok(Outcome::Error(
+            "Эта версия недоступна для выбранного канала.",
+        ));
+    }
+    let kind = PackageKind::from_msi(msi);
+    let (manifest_name, manifest_sig_name) = manifest_names(version);
+    let Some(manifest_signature) = fetch_asset(&download_url(tag, &manifest_sig_name)?, 64)? else {
+        return Ok(Outcome::Error(
+            "В выпуске нет подписи манифеста обновления.",
+        ));
+    };
+    let Some(manifest) = fetch_asset(&download_url(tag, &manifest_name)?, bundle::MAX_MANIFEST)?
+    else {
+        return Ok(Outcome::Error(
+            "В выпуске нет подписанного манифеста комплекта.",
+        ));
+    };
+    if signature::verify_domain(
+        &manifest,
+        version,
+        &manifest_signature,
+        signature::Domain::Manifest,
+    )
+    .is_err()
+    {
+        return Ok(Outcome::Error(
+            "Подпись манифеста не прошла проверку. Установка заблокирована.",
+        ));
+    }
+    let Ok(release) = bundle::parse_release_manifest(&manifest, version) else {
+        return Ok(Outcome::Error(
+            "Неверный манифест комплекта. Установка заблокирована.",
+        ));
+    };
+    let (file, sig) = names(version, msi);
+    let Some(signature) = fetch_asset(&download_url(tag, &sig)?, 64)? else {
+        return Ok(Outcome::Error("В выпуске нет подписи полного комплекта."));
+    };
+    let artifact = match kind {
+        PackageKind::Msi => &release.artifacts.msi,
+        PackageKind::Portable => &release.artifacts.portable,
+    };
+    let Some(bytes) = fetch_asset(&download_url(tag, &file)?, artifact.size)? else {
+        return Ok(Outcome::Error("В выпуске нет полного пакета обновления."));
+    };
+    let package = Package {
+        kind,
+        bytes,
+        signature,
+        version: version.to_owned(),
+        tag: tag.to_owned(),
+        manifest,
+        manifest_signature,
+        repair: version == CURRENT,
+    };
+    if package.validate().is_err() {
+        return Ok(Outcome::Error(
+            "Подпись, контрольные суммы или формат комплекта не прошли проверку.",
+        ));
+    }
+    Ok(Outcome::Ready(package))
+}
+
+#[cfg(test)]
+fn download(tag: &str, msi: bool, channel: UpdateChannel) -> Result<Outcome> {
+    download_kind(tag, msi, channel, false)
+}
+
+// No installation here: signed manifest and payload must both verify first.
 fn prepare(
     root: &std::path::Path,
     retry: Option<String>,
     previous: Option<String>,
     channel: UpdateChannel,
+    repair: bool,
     send: impl Fn(Outcome) -> bool,
 ) -> Outcome {
-    let msi = msi::installed_here();
-    let tag = match retry {
-        Some(tag) => tag,
-        None => match check(msi, channel) {
-            Ok(Outcome::Available(tag)) => {
-                if !send(Outcome::Available(tag.clone())) {
-                    return Outcome::Error("Проверка остановлена.");
-                }
-                tag
+    let Ok(msi) = msi::installed_here() else {
+        return Outcome::Error(msi::LOCATION_ERROR);
+    };
+    let kind = PackageKind::from_msi(msi);
+    // A verified cached package can survive an offline restart. If cache is
+    // absent or damaged, re-query the release list, not a guessed plain tag.
+    if let Some(tag) = retry.as_deref()
+        && allowed_for(tag, channel, repair)
+        && let Some(package) = cache::load(root, tag, kind, repair)
+    {
+        return Outcome::Ready(package);
+    }
+    let tag = match check(msi, channel, repair) {
+        Ok(Outcome::Available(tag)) => {
+            if !send(Outcome::Available(tag.clone())) {
+                return Outcome::Error("Проверка остановлена.");
             }
-            Ok(result) => return result,
-            Err(_) => {
-                if let Some(tag) = previous
-                    && let Some((version, parsed)) = parse_tag(&tag)
-                    && channel.allows(&parsed)
-                    && is_newer(&parsed)
-                    && let Some(pkg) = cache::load(root, version, msi)
-                {
-                    return Outcome::Ready(pkg);
-                }
-                return Outcome::Error(
-                    "Не удалось проверить GitHub. Проверьте подключение и повторите попытку.",
-                );
+            tag
+        }
+        Ok(result) => return result,
+        Err(_) => {
+            if let Some(tag) = previous.or(retry)
+                && allowed_for(&tag, channel, repair)
+                && let Some(pkg) = cache::load(root, &tag, kind, repair)
+            {
+                return Outcome::Ready(pkg);
             }
-        },
+            return Outcome::Error(
+                "Не удалось проверить GitHub. Проверьте подключение и повторите попытку.",
+            );
+        }
     };
-    let Some((version, parsed)) = parse_tag(&tag) else {
-        return Outcome::Error("Недопустимый тег обновления.");
-    };
-    if !channel.allows(&parsed) {
-        return Outcome::Error("Этот выпуск недоступен для выбранного канала обновлений.");
+    if let Some(package) = cache::load(root, &tag, kind, repair) {
+        return Outcome::Ready(package);
     }
-    if !is_newer(&parsed) {
-        return Outcome::Error("Эта версия не новее установленной.");
-    }
-    if let Some(pkg) = cache::load(root, version, msi) {
-        return Outcome::Ready(pkg);
-    }
-    let result = match download(&tag, msi, channel) {
-        Ok(result) => result,
-        Err(_) => Outcome::Error(
-            "Не удалось скачать обновление. Проверьте подключение и повторите попытку.",
-        ),
-    };
-    if let Outcome::Ready(pkg) = &result {
-        // A full disk should not invalidate a signed in-memory download.
-        let _ = cache::store(root, pkg);
+    let result = download_kind(&tag, msi, channel, repair).unwrap_or(Outcome::Error(
+        "Не удалось скачать полный комплект. Повторите попытку.",
+    ));
+    if let Outcome::Ready(package) = &result {
+        let _ = cache::store(root, package);
     }
     result
 }
@@ -482,6 +720,7 @@ struct Job {
     retry: Option<String>,
     previous: Option<String>,
     channel: UpdateChannel,
+    repair: bool,
 }
 
 impl Updater {
@@ -494,17 +733,31 @@ impl Updater {
                 .offered_tag
                 .as_deref()
                 .is_some_and(|t| number(t) == CURRENT);
-        // Only after the old host persisted the accepted version. No file
-        // scans on normal startup, in private windows or for other sites.
-        let synchronized = !updated
-            || std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|root| companions::sync(root).is_ok()))
-                .unwrap_or(false);
+        // The v1 EXE bridge cannot install a v2 container itself. Preserve
+        // a durable same-version repair requirement and fetch the full
+        // signed artifact through the normal confirmed install flow.
+        let install_root = std::env::current_exe().ok();
+        let install_root = install_root.as_deref().and_then(std::path::Path::parent);
+        let health_pending = enabled && install_root.is_some_and(install::msi_repair_pending);
+        let check_current_layout = enabled && (updated || prefs.repair_needed || health_pending);
+        if check_current_layout {
+            let complete =
+                !health_pending && install_root.is_some_and(install::installed_manifest_current);
+            if complete {
+                prefs.repair_needed = false;
+                prefs.offered_tag = None;
+                cache::clear(&profile.root);
+            } else if !prefs.repair_needed {
+                prefs.repair_needed = true;
+                prefs.offered_tag = None;
+                prefs.last_check = 0;
+                cache::clear(&profile.root);
+            }
+        }
         if !prefs
             .offered_tag
             .as_deref()
-            .is_some_and(|t| offer_allowed(t, prefs.channel))
+            .is_some_and(|t| allowed_for(t, prefs.channel, prefs.repair_needed))
         {
             if enabled && prefs.offered_tag.is_some() {
                 cache::clear(&profile.root);
@@ -514,10 +767,10 @@ impl Updater {
         let resume = enabled && prefs.offered_tag.is_some();
         let status = if !enabled {
             "В этой сборке или среде обновления отключены."
-        } else if !synchronized {
-            "Браузер обновлён. Не все дополнительные файлы записаны. Проверьте доступ к папке."
-        } else if updated {
-            "Обновление установлено."
+        } else if prefs.repair_needed && !resume {
+            "Нужно завершить обновление полного комплекта. Нажмите «Проверить сейчас»."
+        } else if updated && !prefs.repair_needed {
+            "Полный комплект обновлён."
         } else if resume {
             "Есть новая версия."
         } else if prefs.last_check == 0 {
@@ -553,7 +806,7 @@ impl Updater {
             "channel":self.prefs.channel.as_str(),
             "last":self.prefs.last_check, "status":self.status, "enabled":self.enabled,
             "version":self.prefs.offered_tag.as_deref().map(number), "busy":self.busy,
-            "ready":self.package.is_some(),"error":self.error})
+            "ready":self.package.is_some(),"error":self.error,"repair":self.prefs.repair_needed})
     }
 
     /// Switches the channel and drops any offer, package and cache from the
@@ -591,7 +844,7 @@ impl Updater {
         let (retry, previous);
         if fetch {
             let tag = self.prefs.offered_tag.clone()?;
-            if !offer_allowed(&tag, self.prefs.channel) {
+            if !allowed_for(&tag, self.prefs.channel, self.prefs.repair_needed) {
                 self.reset_stale();
                 return None;
             }
@@ -615,6 +868,7 @@ impl Updater {
             retry,
             previous,
             channel: self.prefs.channel,
+            repair: self.prefs.repair_needed,
         })
     }
 
@@ -631,7 +885,14 @@ impl Updater {
             .name("lightning-update".into())
             .spawn(move || {
                 let send = |event| proxy.send_event((id, Message::Update(event))).is_ok();
-                let result = prepare(&root, job.retry, job.previous, job.channel, send);
+                let result = prepare(
+                    &root,
+                    job.retry,
+                    job.previous,
+                    job.channel,
+                    job.repair,
+                    send,
+                );
                 send(result);
             });
         if result.is_err() {
@@ -667,7 +928,9 @@ impl Updater {
                 cache::clear(&self.root);
                 self.status = "Установлена актуальная версия.";
             }
-            Outcome::Available(tag) if offer_allowed(&tag, self.prefs.channel) => {
+            Outcome::Available(tag)
+                if allowed_for(&tag, self.prefs.channel, self.prefs.repair_needed) =>
+            {
                 self.prefs.offered_tag = Some(tag);
                 self.status = "Скачиваем обновление и проверяем подпись…";
             }
@@ -679,8 +942,10 @@ impl Updater {
                 cache::clear(&self.root);
                 self.status = "Предложение обновления устарело. Проверьте обновления снова.";
             }
-            Outcome::Ready(pkg) if offer_allowed(&pkg.version, self.prefs.channel) => {
-                self.prefs.offered_tag = Some(pkg.version.clone());
+            Outcome::Ready(pkg)
+                if allowed_for(&pkg.tag, self.prefs.channel, self.prefs.repair_needed) =>
+            {
+                self.prefs.offered_tag = Some(pkg.tag.clone());
                 self.package = Some(pkg);
                 self.status = "Подпись проверена. Можно перезапустить браузер.";
             }
@@ -713,9 +978,13 @@ mod tests {
     fn dummy_package(version: &str) -> Package {
         Package {
             bytes: vec![1, 2, 3],
-            msi: false,
+            kind: PackageKind::Portable,
             signature: vec![0; 64],
             version: version.into(),
+            tag: format!("v{version}"),
+            manifest: vec![1],
+            manifest_signature: vec![0; 64],
+            repair: false,
         }
     }
 
@@ -743,7 +1012,24 @@ mod tests {
         let (file, sig) = names(version, true);
         vec![uploaded(&file, 20000), uploaded(&sig, 64)]
     }
-    fn release(tag: &str, prerelease: bool, assets: Vec<serde_json::Value>) -> serde_json::Value {
+    fn release(
+        tag: &str,
+        prerelease: bool,
+        mut assets: Vec<serde_json::Value>,
+    ) -> serde_json::Value {
+        // Old test helpers name the EXE pair as placeholders; map these to
+        // the portable package pair for v2 selection tests.
+        let version = number(tag);
+        let (file, sig) = names(version, false);
+        for asset in &mut assets {
+            if asset["name"] == EXE {
+                asset["name"] = json!(file);
+            } else if asset["name"] == SIG {
+                asset["name"] = json!(sig);
+            }
+        }
+        let (file, sig) = manifest_names(version);
+        assets.extend([uploaded(&file, 256), uploaded(&sig, 64)]);
         json!({"tag_name": tag, "draft": false, "prerelease": prerelease, "assets": assets})
     }
     fn inspect_list(releases: &[serde_json::Value], msi: bool, channel: UpdateChannel) -> Outcome {
@@ -873,7 +1159,7 @@ mod tests {
             parse_version("0.3.0-beta.1").cmp(&parse_version("0.3.0-beta.1")),
             Ordering::Equal
         );
-        for good in ["0.3.0-beta.2", "0.3.0-rc.1", "0.3.0", "0.3.1", "1.0.0"] {
+        for good in ["0.3.0-beta.3", "0.3.0-rc.1", "0.3.0", "0.3.1", "1.0.0"] {
             assert!(newer(good), "{good}");
         }
         for bad in [
@@ -903,9 +1189,9 @@ mod tests {
         for bad in ["", "Stable", "BETA", "nightly", " stable", "beta "] {
             assert!(UpdateChannel::parse(bad).is_none(), "{bad}");
         }
-        assert!(offer_allowed("v0.3.0-beta.2", UpdateChannel::Beta));
-        assert!(offer_allowed("0.3.0-beta.2", UpdateChannel::Beta));
-        assert!(!offer_allowed("v0.3.0-beta.2", UpdateChannel::Stable));
+        assert!(offer_allowed("v0.3.0-beta.3", UpdateChannel::Beta));
+        assert!(offer_allowed("0.3.0-beta.3", UpdateChannel::Beta));
+        assert!(!offer_allowed("v0.3.0-beta.3", UpdateChannel::Stable));
         assert!(!offer_allowed(CURRENT, UpdateChannel::Beta));
         assert!(!offer_allowed(CURRENT, UpdateChannel::Stable));
         assert!(offer_allowed("v0.3.0", UpdateChannel::Stable));
@@ -1043,19 +1329,19 @@ mod tests {
         let mut incomplete_state = exe_assets();
         incomplete_state[0]["state"] = json!("starter");
         let bad_target = vec![uploaded(EXE, 0), uploaded(SIG, 64)];
-        let too_big = vec![uploaded(EXE, MAX_EXE + 1), uploaded(SIG, 64)];
+        let too_big = vec![uploaded(EXE, bundle::MAX_BUNDLE + 1), uploaded(SIG, 64)];
         let list = [
             release("v0.4.0-beta.2", true, msi_assets("0.4.0-beta.2")),
             release("v0.4.0-beta.1", true, incomplete_sig.clone()),
             release("v0.4.0-alpha.1", true, incomplete_state.clone()),
             release("v0.4.0-rc.1", true, bad_target.clone()),
             release("v0.5.0-beta.1", true, too_big.clone()),
-            release("v0.3.0-beta.2", true, exe_assets()),
+            release("v0.3.0-beta.3", true, exe_assets()),
             release("v0.3.0-beta.1", true, exe_assets()),
         ];
         assert_eq!(
             available(&inspect_list(&list, false, UpdateChannel::Beta)),
-            Some("v0.3.0-beta.2")
+            Some("v0.3.0-beta.3")
         );
         assert_eq!(
             available(&inspect_list(&list, true, UpdateChannel::Beta)),
@@ -1069,7 +1355,7 @@ mod tests {
         ];
         assert!(matches!(
             inspect_list(&all_bad_for_exe, false, UpdateChannel::Beta),
-            Outcome::Current
+            Outcome::Error(_)
         ));
         assert!(matches!(
             inspect_list(
@@ -1077,7 +1363,7 @@ mod tests {
                 false,
                 UpdateChannel::Stable
             ),
-            Outcome::Current
+            Outcome::Error(_)
         ));
     }
 
@@ -1099,12 +1385,12 @@ mod tests {
         );
         assert!(matches!(
             inspect_list(&exe_release, true, UpdateChannel::Stable),
-            Outcome::Current
+            Outcome::Error(_)
         ));
         let setup = [release("v8.0.0", false, msi_assets("8.0.0"))];
         assert!(matches!(
             inspect_list(&setup, false, UpdateChannel::Stable),
-            Outcome::Current
+            Outcome::Error(_)
         ));
         assert_eq!(
             available(&inspect_list(&setup, true, UpdateChannel::Stable)),
@@ -1124,7 +1410,10 @@ mod tests {
         assert_eq!(sig, "Axiom-Lightning-Setup-0.3.0-beta.1-x64.msi.sig");
         assert_eq!(
             names("0.3.0-beta.1", false),
-            (EXE.to_string(), SIG.to_string())
+            (
+                "Axiom-Lightning-Update-0.3.0-beta.1-x64.lpkg".into(),
+                "Axiom-Lightning-Update-0.3.0-beta.1-x64.lpkg.sig".into()
+            )
         );
 
         let msi = [release("v0.4.0-beta.1", true, msi_assets("0.4.0-beta.1"))];
@@ -1138,7 +1427,7 @@ mod tests {
         ));
         assert!(matches!(
             inspect_list(&msi, false, UpdateChannel::Beta),
-            Outcome::Current
+            Outcome::Error(_)
         ));
 
         let wrong_sig = vec![
@@ -1148,7 +1437,7 @@ mod tests {
         let bad = [release("v0.4.0-beta.1", true, wrong_sig)];
         assert!(matches!(
             inspect_list(&bad, true, UpdateChannel::Beta),
-            Outcome::Current
+            Outcome::Error(_)
         ));
 
         let exe = [release("v0.4.0-beta.1", true, exe_assets())];
@@ -1159,9 +1448,9 @@ mod tests {
 
         for (exe_size, sig_size, ok) in [
             (1, 64, true),
-            (MAX_EXE, 64, true),
+            (bundle::MAX_BUNDLE, 64, true),
             (0, 64, false),
-            (MAX_EXE + 1, 64, false),
+            (bundle::MAX_BUNDLE + 1, 64, false),
             (20000, 63, false),
             (20000, 65, false),
             (20000, 0, false),
@@ -1177,7 +1466,7 @@ mod tests {
                 );
             } else {
                 assert!(
-                    matches!(outcome, Outcome::Current),
+                    matches!(outcome, Outcome::Error(_)),
                     "exe={exe_size} sig={sig_size}"
                 );
             }
@@ -1188,7 +1477,7 @@ mod tests {
             let list = [release("v8.0.0", false, assets)];
             assert!(matches!(
                 inspect_list(&list, false, UpdateChannel::Stable),
-                Outcome::Current
+                Outcome::Error(_)
             ));
         }
     }
@@ -1275,6 +1564,7 @@ mod tests {
         )
         .unwrap();
         assert!(!prefs.auto_updates);
+        assert!(!prefs.repair_needed);
         assert_eq!(prefs.channel, UpdateChannel::Beta);
         assert_eq!(prefs.last_check, 123);
         assert_eq!(prefs.offered_tag.as_deref(), Some("v0.3.0-beta.1"));
@@ -1304,18 +1594,18 @@ mod tests {
     fn channel_switch_resets_stale_offer_cache_and_package() {
         let dir = tempfile::tempdir().unwrap();
         let prefs = Preferences {
-            offered_tag: Some("v0.3.0-beta.2".into()),
+            offered_tag: Some("v0.3.0-beta.3".into()),
             ..Default::default()
         };
         let mut updater = test_updater(dir.path(), prefs);
-        updater.package = Some(dummy_package("0.3.0-beta.2"));
+        updater.package = Some(dummy_package("0.3.0-beta.3"));
         updater.resume = true;
         updater.error = Some("download");
         std::fs::write(dir.path().join("pending-update.bin"), [1, 2, 3]).unwrap();
 
         let state = updater.state();
         assert_eq!(state["channel"], "beta");
-        assert_eq!(state["version"], "0.3.0-beta.2");
+        assert_eq!(state["version"], "0.3.0-beta.3");
         assert_eq!(state["ready"], json!(true));
         assert_eq!(state["current"], CURRENT);
 
@@ -1368,6 +1658,7 @@ mod tests {
         updater.finish(Outcome::Ready(dummy_package("0.9.0-beta.2")));
         assert!(updater.package.is_some());
         assert_eq!(updater.state()["version"], "0.9.0-beta.2");
+        assert_eq!(updater.prefs.offered_tag.as_deref(), Some("v0.9.0-beta.2"));
         assert_eq!(updater.state()["ready"], json!(true));
         assert!(!updater.busy);
         assert!(updater.error.is_none());
@@ -1419,11 +1710,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let prefs = Preferences {
             last_check: now().saturating_sub(10),
-            offered_tag: Some("v0.3.0-beta.2".into()),
+            offered_tag: Some("v0.3.0-beta.3".into()),
             ..Default::default()
         };
         let mut updater = test_updater(dir.path(), prefs);
-        updater.package = Some(dummy_package("0.3.0-beta.2"));
+        updater.package = Some(dummy_package("0.3.0-beta.3"));
         updater.resume = true;
         updater.error = Some("download");
         updater.status = "Ошибка";
@@ -1433,7 +1724,7 @@ mod tests {
             .begin(false)
             .expect("manual check must not be throttled");
         assert!(job.retry.is_none());
-        assert_eq!(job.previous.as_deref(), Some("v0.3.0-beta.2"));
+        assert_eq!(job.previous.as_deref(), Some("v0.3.0-beta.3"));
         assert_eq!(job.channel, UpdateChannel::Beta);
         assert!(updater.prefs.last_check >= before);
         assert!(updater.prefs.offered_tag.is_none());
@@ -1451,14 +1742,14 @@ mod tests {
     fn retry_uses_offered_tag_and_respects_channel() {
         let dir = tempfile::tempdir().unwrap();
         let prefs = Preferences {
-            offered_tag: Some("v0.3.0-beta.2".into()),
+            offered_tag: Some("v0.3.0-beta.3".into()),
             ..Default::default()
         };
         let mut updater = test_updater(dir.path(), prefs);
         updater.resume = true;
         updater.error = Some("download");
         let job = updater.begin(true).expect("retry allowed on beta");
-        assert_eq!(job.retry.as_deref(), Some("v0.3.0-beta.2"));
+        assert_eq!(job.retry.as_deref(), Some("v0.3.0-beta.3"));
         assert!(job.previous.is_none());
         assert_eq!(job.channel, UpdateChannel::Beta);
         assert!(updater.prefs.offered_tag.is_some());
@@ -1467,7 +1758,7 @@ mod tests {
 
         let prefs = Preferences {
             channel: UpdateChannel::Stable,
-            offered_tag: Some("v0.3.0-beta.2".into()),
+            offered_tag: Some("v0.3.0-beta.3".into()),
             ..Default::default()
         };
         let mut updater = test_updater(dir.path(), prefs);
@@ -1477,6 +1768,42 @@ mod tests {
         assert!(!updater.busy);
         assert!(updater.package.is_none());
         assert!(!dir.path().join("pending-update.bin").exists());
+    }
+
+    #[test]
+    fn legacy_assets_are_not_a_full_candidate_but_same_version_repair_is_allowed() {
+        let new = json!({"tag_name":"v9.0.0","draft":false,"prerelease":false,
+            "assets":[uploaded(EXE,20000),uploaded(SIG,64)]});
+        assert!(matches!(
+            inspect_list(&[new], false, UpdateChannel::Beta),
+            Outcome::Error(_)
+        ));
+        let tag = format!("v{CURRENT}");
+        let current = release(&tag, true, exe_assets());
+        let raw = serde_json::to_vec(&[current]).unwrap();
+        assert!(matches!(
+            inspect_version(&raw, false, UpdateChannel::Stable, false).unwrap(),
+            Outcome::Current
+        ));
+        assert_eq!(
+            available(&inspect_version(&raw, false, UpdateChannel::Stable, true).unwrap()),
+            Some(tag.as_str())
+        );
+        assert!(allowed_for(&tag, UpdateChannel::Stable, true));
+        assert!(!allowed_for("v0.2.1", UpdateChannel::Stable, true));
+    }
+
+    #[test]
+    fn package_frame_rejects_legacy_and_oversized_headers_before_allocation() {
+        assert!(Package::read_frame(&[0u8; 64][..]).is_err());
+        let mut header = [0u8; 17];
+        header[0] = 0xA2;
+        header[1] = PackageKind::Portable as u8;
+        header[3] = 4;
+        header[4] = 5;
+        header[5..9].copy_from_slice(&1u32.to_le_bytes());
+        header[9..17].copy_from_slice(&((bundle::MAX_BUNDLE as u64) + 1).to_le_bytes());
+        assert!(Package::read_frame(&header[..]).is_err());
     }
 
     #[test]
@@ -1491,10 +1818,10 @@ mod tests {
 
         let mut updater = test_updater(dir.path(), Preferences::default());
         updater.busy = true;
-        updater.finish(Outcome::Available("v0.3.0-beta.2".into()));
+        updater.finish(Outcome::Available("v0.3.0-beta.3".into()));
         updater.finish(Outcome::Error("Не удалось скачать обновление."));
         assert_eq!(updater.error, Some("download"));
-        assert_eq!(updater.prefs.offered_tag.as_deref(), Some("v0.3.0-beta.2"));
+        assert_eq!(updater.prefs.offered_tag.as_deref(), Some("v0.3.0-beta.3"));
         assert!(!updater.busy);
 
         updater.finish(Outcome::Current);

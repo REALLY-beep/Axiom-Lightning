@@ -1,13 +1,18 @@
 //! The original updater accepts one publisher-signed EXE. Carry the runtime
 //! assets in that signature, never trust paths or URLs from a release body.
+#[cfg(test)]
 use super::{CURRENT, install};
+#[cfg(test)]
 use anyhow::{Result, ensure};
+#[cfg(test)]
 use std::{fs, io, os::windows::fs::MetadataExt, path::Path};
+#[cfg(test)]
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 #[cfg(feature = "adblock")]
 pub(crate) const RULES: &str = include_str!("../../plugins/lightning-adblock.json");
 
+#[cfg(test)]
 const ASSETS: &[(&str, &str, &[u8])] = &[
     #[cfg(feature = "adblock")]
     ("plugins", "lightning-adblock.json", RULES.as_bytes()),
@@ -49,6 +54,7 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
     ),
 ];
 
+#[cfg(test)]
 fn directory(path: &Path) -> Result<()> {
     let meta = path.symlink_metadata()?;
     ensure!(
@@ -58,6 +64,7 @@ fn directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn folder(root: &Path, dir: &str) -> Result<std::path::PathBuf> {
     let mut folder = root.to_owned();
     for part in dir.split('/') {
@@ -76,6 +83,7 @@ fn folder(root: &Path, dir: &str) -> Result<std::path::PathBuf> {
     Ok(folder)
 }
 
+#[cfg(test)]
 fn sync_one(root: &Path, dir: &str, name: &str, data: &[u8]) -> Result<()> {
     let folder = folder(root, dir)?;
     let target = folder.join(name);
@@ -107,6 +115,7 @@ fn sync_one(root: &Path, dir: &str, name: &str, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn sync(root: &Path) -> Result<()> {
     directory(root)?;
     let mut first = None;

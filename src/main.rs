@@ -53,11 +53,16 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    if library::special_launch()? {
-        return Ok(());
-    }
     if updates::install::run_if_helper()? {
         return Ok(());
+    }
+    let health_profile = updates::install::health_profile_requested()?;
+    let health = health_profile.is_some();
+    if !health {
+        updates::install::recover_startup()?;
+        if library::special_launch()? {
+            return Ok(());
+        }
     }
     let urls: Vec<_> = std::env::args_os()
         .skip(1)
@@ -65,8 +70,13 @@ fn run() -> Result<()> {
         .filter(|s| security::valid_url(s))
         .collect();
     let mut event_loop = EventLoopBuilder::with_user_event().build();
-    let Some(selection) = library::selection(&mut event_loop, &urls)? else {
-        return Ok(());
+    let selection = if let Some(path) = health_profile {
+        (path, "Проверка обновления".to_owned(), false)
+    } else {
+        let Some(selection) = library::selection(&mut event_loop, &urls)? else {
+            return Ok(());
+        };
+        selection
     };
     let Some(profile) = Profile::resolve(selection, &urls)? else {
         return Ok(());
@@ -148,6 +158,14 @@ fn run() -> Result<()> {
                     eprintln!("{err}");
                 }
                 ready = true;
+                // A candidate must actually initialize WebView2 in the
+                // disposable profile before the portable transaction commits.
+                if health {
+                    if let Err(err) = updates::install::mark_health_ready(&profile.root) {
+                        eprintln!("{err}");
+                    }
+                    exit = true;
+                }
             }
         }
         if !exit && ready && browser.updater.automatic_in() == Some(0) {

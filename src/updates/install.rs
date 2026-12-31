@@ -30,7 +30,7 @@ use windows::Win32::{
 };
 use windows_core::{Owned, PWSTR};
 
-use super::{MAX_EXE, newer, signature};
+use super::{MAX_EXE, Package, PackageKind, msi, transaction};
 
 const APPLY: &str = "--lightning-apply-update";
 const RESTART_ID: &str = "LIGHTNING_RESTART_PROFILE_ID";
@@ -49,27 +49,130 @@ fn restart_id<'a>(base: &Path, selected: &'a Path) -> Result<Option<&'a str>> {
     Ok(Some(id))
 }
 
-pub(super) fn validate(exe: &[u8], version: &str, sig: &[u8], msi: bool) -> Result<()> {
+fn safe_directory(path: &Path) -> Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    let meta = path.symlink_metadata()?;
     ensure!(
-        version.len() <= 64 && newer(version),
-        "Ожидается более новая версия"
+        meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
+        "Перенаправленная папка комплекта"
     );
-    ensure!(
-        exe.len() <= MAX_EXE && sig.len() == 64,
-        "Неверный размер обновления"
-    );
-    if msi {
-        ensure!(
-            exe.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
-            "Ожидается установщик Windows"
-        );
-    } else {
-        ensure!(is_x64_exe(exe), "Ожидается приложение Windows x64");
-    }
-    signature::verify(exe, version, sig, msi)
+    Ok(())
 }
 
-fn is_x64_exe(bytes: &[u8]) -> bool {
+fn read_managed(root: &Path, relative: &str, limit: usize) -> Result<Vec<u8>> {
+    safe_directory(root)?;
+    if relative != super::MANIFEST_FILE {
+        super::bundle::validate_path(relative)?;
+    }
+    let parts: Vec<_> = relative.split('/').collect();
+    let mut path = root.to_owned();
+    for (index, p) in parts.iter().enumerate() {
+        path.push(p);
+        if index + 1 != parts.len() {
+            safe_directory(&path)?;
+        }
+    }
+    let file = pinned(&path)?;
+    ensure!(
+        file.metadata()?.len() <= limit as u64,
+        "Файл комплекта слишком большой"
+    );
+    let mut data = Vec::new();
+    (&file).take(limit as u64 + 1).read_to_end(&mut data)?;
+    ensure!(data.len() <= limit, "Файл комплекта слишком большой");
+    Ok(data)
+}
+
+fn verify_files(root: &Path, manifest: &super::bundle::InstallManifest) -> Result<()> {
+    for file in &manifest.files {
+        let bytes = read_managed(root, &file.path, file.size)?;
+        super::bundle::verify_digest(&bytes, file.size, &file.sha256)
+            .with_context(|| format!("Файл комплекта не совпадает: {}", file.path))?;
+    }
+    Ok(())
+}
+
+pub(super) fn verify_installed(
+    root: &Path,
+    expected: &super::bundle::ReleaseManifest,
+) -> Result<()> {
+    let raw = read_managed(root, super::MANIFEST_FILE, super::bundle::MAX_MANIFEST)?;
+    super::bundle::verify_digest(
+        &raw,
+        expected.install_manifest.size,
+        &expected.install_manifest.sha256,
+    )?;
+    let manifest = super::bundle::parse_install_manifest(&raw, &expected.version)?;
+    ensure!(
+        manifest.files == expected.files,
+        "Установленный манифест не совпадает"
+    );
+    verify_files(root, &manifest)
+}
+
+/// Only used after a version has actually changed or a repair is pending.
+/// Normal startup does not scan the package or read the personal profile.
+pub(super) fn installed_manifest_current(root: &Path) -> bool {
+    let checked = || -> Result<()> {
+        let raw = read_managed(root, super::MANIFEST_FILE, super::bundle::MAX_MANIFEST)?;
+        let manifest = super::bundle::parse_install_manifest(&raw, super::CURRENT)?;
+        verify_files(root, &manifest)
+    };
+    checked().is_ok()
+}
+
+// A native MSI may return after its transaction commits but before a usable
+// browser is verified (or require a reboot). Keep that version-specific
+// receipt until the exact installed files and isolated WebView both pass.
+fn msi_pending_path(root: &Path, version: &str) -> Result<PathBuf> {
+    ensure!(
+        super::parse_version(version).is_some(),
+        "Неверная версия восстановления MSI"
+    );
+    safe_directory(root)?;
+    Ok(root.join(format!(".lightning-msi-health-pending-{version}")))
+}
+
+pub(super) fn msi_repair_pending(root: &Path) -> bool {
+    msi_pending_path(root, super::CURRENT)
+        .and_then(|path| match path.symlink_metadata() {
+            Ok(_) => Ok(true),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(err.into()),
+        })
+        .unwrap_or(true)
+}
+
+fn mark_msi_pending(root: &Path, version: &str) -> Result<PathBuf> {
+    let path = msi_pending_path(root, version)?;
+    let marker = b"pending-msi-health-v2";
+    if let Err(err) = write_new(&path, marker)
+        && err.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(err.into());
+    }
+    let _marker = checked(&path, marker)?;
+    Ok(path)
+}
+fn verify_repair_target(
+    pkg: &super::Package,
+    release: &super::bundle::ReleaseManifest,
+    current: &[u8],
+) -> Result<()> {
+    if pkg.repair {
+        let entry = release
+            .files
+            .iter()
+            .find(|f| f.path == "axiom-lightning.exe")
+            .context("Нет EXE в манифесте")?;
+        super::bundle::verify_digest(current, entry.size, &entry.sha256).context(
+            "Восстановление той же версии требует именно подписанного EXE этого выпуска",
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn is_x64_exe(bytes: &[u8]) -> bool {
     let Some(offset) = bytes.get(60..64) else {
         return false;
     };
@@ -164,11 +267,10 @@ fn backup(target: &Path, bytes: &[u8]) -> Result<(PathBuf, File)> {
 }
 
 /// Вызывается после подтверждения и сохранения сессии. После успеха хост должен выйти.
-pub fn launch(pkg: &super::Package, profile: &Path) -> Result<()> {
-    let (exe, version, signature) = (&pkg.bytes, &pkg.version, &pkg.signature);
-    validate(exe, version, signature, pkg.msi)?;
+pub fn launch(pkg: &Package, profile: &Path) -> Result<()> {
+    let release = pkg.validate()?;
     ensure!(
-        pkg.msi == super::msi::installed_here(),
+        (pkg.kind == PackageKind::Msi) == msi::installed_here()?,
         "Место установки изменилось, перезапустите приложение"
     );
     let base = crate::profile::Profile::location()?;
@@ -176,7 +278,9 @@ pub fn launch(pkg: &super::Package, profile: &Path) -> Result<()> {
     let target = env::current_exe()?;
     ensure_single_instance(&target)?;
     let host = pinned(&target)?;
-    let (helper, _guard) = backup(&target, &contents(&host)?)?;
+    let old = contents(&host)?;
+    verify_repair_target(pkg, &release, &old)?;
+    let (helper, _guard) = backup(&target, &old)?;
     let mut child = Command::new(helper)
         .arg(APPLY)
         .env("LIGHTNING_PROFILE", std::path::absolute(base)?)
@@ -186,13 +290,10 @@ pub fn launch(pkg: &super::Package, profile: &Path) -> Result<()> {
         .spawn()
         .context("Не удалось запустить помощник обновления")?;
 
-    // Весь пакет передаётся по закрытому каналу. До подтверждения помощник
-    // должен открыть HANDLE родителя, проверить пакет и сбросить его на диск.
+    // Only authenticated signed bytes cross the closed local channel. The
+    // helper checks them again and prepares the entire payload before exit.
     let mut input = child.stdin.take().context("Нет канала обновления")?;
-    input.write_all(&[u8::from(pkg.msi), version.len() as u8])?;
-    input.write_all(version.as_bytes())?;
-    input.write_all(signature)?;
-    input.write_all(exe)?;
+    pkg.write_frame(&mut input)?;
     drop(input);
     let mut ready = [0];
     child
@@ -200,7 +301,7 @@ pub fn launch(pkg: &super::Package, profile: &Path) -> Result<()> {
         .take()
         .context("Нет ответа помощника")?
         .read_exact(&mut ready)?;
-    ensure!(ready == [1], "Помощник не смог подготовить обновление");
+    ensure!(ready == [1], "Помощник не смог подготовить полный комплект");
     Ok(())
 }
 
@@ -308,12 +409,14 @@ fn wait_for_shutdown(process: HANDLE) -> Result<()> {
 pub(super) struct Staged(PathBuf);
 
 impl Staged {
+    #[cfg(test)]
     pub(super) fn new(target: &Path, bytes: &[u8]) -> Result<Self> {
         let path = target.with_extension(format!("exe.update-{}.tmp", process::id()));
         write_new(&path, bytes)?;
         Ok(Self(path))
     }
 
+    #[cfg(test)]
     pub(super) fn replace(mut self, target: &Path, old: &[u8], new: &[u8]) -> Result<()> {
         // Оба файла находятся на одном томе. При отказе переименования (например,
         // запущена другая копия браузера) исходный EXE остаётся на месте.
@@ -333,6 +436,7 @@ impl Drop for Staged {
     }
 }
 
+#[cfg(test)]
 fn apply(
     target: &Path,
     staged: Staged,
@@ -359,23 +463,206 @@ fn apply(
     Ok(())
 }
 
-fn receive(mut reader: impl Read, msi: bool) -> Result<Vec<u8>> {
-    let mut kind = [0];
-    reader.read_exact(&mut kind)?;
-    ensure!(kind[0] == u8::from(msi), "Неверный тип обновления");
-    let mut len = [0];
-    reader.read_exact(&mut len)?;
-    let mut version = vec![0; len[0] as usize];
-    reader.read_exact(&mut version)?;
-    let mut sig = [0; 64];
-    reader.read_exact(&mut sig)?;
-    let mut exe = Vec::new();
-    reader.take(MAX_EXE as u64 + 1).read_to_end(&mut exe)?;
-    validate(&exe, std::str::from_utf8(&version)?, &sig, msi)?;
-    Ok(exe)
+const HEALTH: &str = "--lightning-update-health";
+const HEALTH_ENV: &str = "LIGHTNING_UPDATE_HEALTH_PROFILE";
+const HEALTH_OK: &str = "update-health.ok";
+const HEALTH_PREFIX: &str = ".lightning-health-probe-";
+
+fn probe_id(path: &Path) -> Option<&str> {
+    let id = path.file_name()?.to_str()?.strip_prefix(HEALTH_PREFIX)?;
+    (id.len() == 32
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
+    .then_some(id)
 }
 
-/// Запускать до блокировки профиля и создания окон.
+fn probe_marker(profile: &Path) -> Result<Vec<u8>> {
+    let id = probe_id(profile).context("Недопустимая папка проверки")?;
+    Ok(format!("ready-v2:{id}").into_bytes())
+}
+
+fn fresh_probe(root: &Path) -> Result<PathBuf> {
+    let time = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos(),
+    )?;
+    Ok(root.join(format!(
+        "{HEALTH_PREFIX}{time:016x}{:016x}",
+        u64::from(process::id())
+    )))
+}
+
+/// Health mode runs the new executable using an isolated, fresh profile.
+pub(crate) fn health_profile_requested() -> Result<Option<PathBuf>> {
+    let mut args = env::args_os().skip(1);
+    if !args.next().is_some_and(|a| a == HEALTH) {
+        return Ok(None);
+    }
+    ensure!(args.next().is_none(), "Лишние аргументы проверки");
+    let exe = env::current_exe()?;
+    let root = exe
+        .parent()
+        .context("Нет папки приложения")?
+        .canonicalize()?;
+    let (_parent, helper) = parent()?;
+    let name = exe
+        .file_name()
+        .context("Нет имени приложения")?
+        .to_string_lossy();
+    ensure!(
+        helper.parent().and_then(|p| p.canonicalize().ok()).as_ref() == Some(&root)
+            && helper.file_name().is_some_and(|n| n
+                .to_string_lossy()
+                .starts_with(&format!("{name}.previous-"))),
+        "Проверка разрешена только помощнику обновления"
+    );
+    let path = PathBuf::from(env::var_os(HEALTH_ENV).context("Нет временного профиля проверки")?);
+    let p = path
+        .parent()
+        .context("Нет папки временного профиля")?
+        .canonicalize()?;
+    // The disposable probe must be a direct, uniquely named sibling, not
+    // a journal subtree: WebView may retain files after the host exits.
+    ensure!(
+        p == root && probe_id(&path).is_some(),
+        "Недопустимая папка проверки"
+    );
+    ensure!(
+        matches!(path.symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound),
+        "Временный профиль уже существует"
+    );
+    safe_directory(&p)?;
+    ensure!(
+        installed_manifest_current(&root),
+        "Полный комплект новой версии не прошёл проверку"
+    );
+    Ok(Some(path))
+}
+
+pub(crate) fn mark_health_ready(profile: &Path) -> Result<()> {
+    write_new(&profile.join(HEALTH_OK), &probe_marker(profile)?)?;
+    Ok(())
+}
+
+pub(crate) fn recover_startup() -> Result<()> {
+    let target = env::current_exe()?;
+    if target
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("axiom-lightning.exe"))
+    {
+        transaction::recover_pending(&target)?;
+    }
+    Ok(())
+}
+
+fn remove_health_tree(path: &Path) -> Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
+    ensure!(
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
+        "Перенаправленный файл во временной папке проверки"
+    );
+    if meta.is_dir() {
+        for entry in fs::read_dir(path)? {
+            remove_health_tree(&entry?.path())?;
+        }
+        fs::remove_dir(path)?;
+    } else {
+        ensure!(meta.is_file(), "Неизвестный файл проверки");
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+// Never mark a healthy candidate failed merely because an already-exited
+// WebView runtime still holds a file open. This only retries the specific
+// fresh probe folder and never follows a reparse point or touches the journal.
+fn cleanup_probe(profile: &Path, attempts: usize, delay: std::time::Duration) -> bool {
+    if probe_id(profile).is_none() {
+        return false;
+    }
+    for _ in 0..attempts {
+        if remove_health_tree(profile).is_ok() {
+            return true;
+        }
+        std::thread::sleep(delay);
+    }
+    false
+}
+
+fn candidate_health(target: &Path, profile: &Path) -> Result<()> {
+    let expected = probe_marker(profile)?;
+    ensure!(
+        matches!(profile.symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound),
+        "Папка проверки уже существует"
+    );
+    let parent = profile.parent().context("Нет папки проверки")?;
+    safe_directory(parent)?;
+    let mut child = Command::new(target)
+        .arg(HEALTH)
+        .env(HEALTH_ENV, profile)
+        .env("LIGHTNING_PROFILE", profile)
+        .env("LIGHTNING_NO_UPDATES", "1")
+        .env_remove(RESTART_ID)
+        .env_remove("WEBVIEW2_USER_DATA_FOLDER")
+        .env_remove("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .context("Не удалось запустить изолированную проверку новой сборки")?;
+    let started = std::time::Instant::now();
+    let success = loop {
+        if let Some(status) = child.try_wait()? {
+            break status.success();
+        }
+        if started.elapsed() >= std::time::Duration::from_secs(35) {
+            // Only this newly launched child in the disposable profile may
+            // be stopped; never close the user's real browser.
+            let _ = child.kill();
+            let _ = child.wait();
+            break false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let marker = profile.join(HEALTH_OK);
+    // Fresh probe id, exact marker length and successful candidate exit all
+    // have to match before the helper can commit the transaction.
+    let ready = pinned(&marker)
+        .and_then(|file| {
+            ensure!(
+                file.metadata()?.len() == expected.len() as u64,
+                "Неверная отметка проверки"
+            );
+            contents(&file)
+        })
+        .is_ok_and(|data| data == expected);
+    // Even if cleanup is delayed by an external lifetime of WebView2, the
+    // probe lives outside the transaction and cannot prevent its archive.
+    // Preservation of this isolated residue is safer than deleting arbitrary
+    // data or declaring a verified launch failed. Each retry gets a new id.
+    if !cleanup_probe(profile, 25, std::time::Duration::from_millis(200)) {
+        eprintln!("Временный профиль проверки занят; оставлен отдельно от журнала");
+    }
+    ensure!(
+        success && ready,
+        "Новая версия не завершила изолированную проверку WebView2"
+    );
+    Ok(())
+}
+
+enum Prepared {
+    Portable(transaction::Transaction),
+    Msi(Staged),
+}
+
+/// Launch before opening a regular profile. The old executable acts as a
+/// local helper; it independently authenticates the full package.
 pub fn run_if_helper() -> Result<bool> {
     let mut args = env::args_os().skip(1);
     if !args.next().is_some_and(|a| a == APPLY) {
@@ -392,22 +679,37 @@ pub fn run_if_helper() -> Result<bool> {
         let current = pinned(&target)?;
         let old = contents(&current)?;
         let guard = checked(&helper, &old)?;
-        let msi = super::msi::manages(&target);
-        let new = receive(io::stdin().lock(), msi)?;
-        let staged = if msi {
-            let path = target.with_extension(format!("update-{}.msi", process::id()));
-            write_new(&path, &new)?;
-            Staged(path)
-        } else {
-            Staged::new(&target, &new)?
+        let pkg = Package::read_frame(io::stdin().lock())?;
+        let release = pkg.validate()?;
+        verify_repair_target(&pkg, &release, &old)?;
+        ensure!(
+            (pkg.kind == PackageKind::Msi) == msi::manages(&target)?,
+            "Место установки изменилось"
+        );
+        let prepared = match pkg.kind {
+            PackageKind::Portable => {
+                let bundle = super::bundle::parse_bundle(&pkg.bytes, &pkg.version)?;
+                Prepared::Portable(transaction::prepare_authenticated(
+                    &target,
+                    &bundle,
+                    &pkg.manifest,
+                    &pkg.manifest_signature,
+                )?)
+            }
+            PackageKind::Msi => {
+                let path = target.with_extension(format!("update-{}.msi", process::id()));
+                write_new(&path, &pkg.bytes)?;
+                let staged = Staged(path);
+                let _guard = checked(&staged.0, &pkg.bytes)?;
+                msi::validate_package(&staged.0, &pkg.version)?;
+                Prepared::Msi(staged)
+            }
         };
-        Ok((parent, target, current, guard, old, new, staged, msi))
+        Ok((parent, target, current, guard, old, pkg, release, prepared))
     };
-    let (parent, target, current, _guard, old, new, staged, msi) = match prepare() {
+    let (parent, target, current, _guard, old, pkg, release, prepared) = match prepare() {
         Ok(data) => data,
         Err(err) => {
-            // До подтверждения ошибку показывает сам браузер. Не блокируем
-            // его запись в канал модальным окном дочернего процесса.
             eprintln!("{err:#}");
             let _ = io::stdout().write_all(&[0]);
             return Ok(true);
@@ -428,24 +730,76 @@ pub fn run_if_helper() -> Result<bool> {
         }
         restart
             .env_remove(RESTART_ID)
+            .env_remove(HEALTH_ENV)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .spawn()
             .map(|_| ())
     };
-    if msi {
-        let _package = checked(&staged.0, &new)?;
-        checked(&target, &old)?;
-        if let Err(err) = super::msi::install(&target, &staged.0) {
-            if let Ok(_original) = checked(&target, &old) {
-                let _ = start(&target);
+    let root = target.parent().context("Нет папки приложения")?;
+    match prepared {
+        Prepared::Portable(mut txn) => {
+            let applied = (|| -> Result<()> {
+                txn.apply()?;
+                verify_installed(root, &release)?;
+                candidate_health(&target, &txn.health_profile())?;
+                txn.mark_healthy()?;
+                Ok(())
+            })();
+            if let Err(error) = applied {
+                let rollback = txn.rollback();
+                drop(txn);
+                rollback.with_context(|| format!("Сбой обновления: {error:#}; не удалось завершить восстановление предыдущего комплекта"))?;
+                let _guard = checked(&target, &old)?;
+                start(&target).context("Не удалось запустить восстановленный комплект")?;
+                return Err(
+                    error.context("Новый комплект не прошёл проверку, предыдущий восстановлен")
+                );
             }
-            return Err(err);
+            txn.commit()?;
+            start(&target).context("Новый комплект проверен, откройте Lightning")?;
         }
-        let _installed = pinned(&target)?;
-        start(&target).context("Запустите обновлённый Lightning из меню Пуск")?;
-    } else {
-        apply(&target, staged, &old, &new, start)?;
+        Prepared::Msi(staged) => {
+            let _package = checked(&staged.0, &pkg.bytes)?;
+            checked(&target, &old)?;
+            let pending = mark_msi_pending(root, &pkg.version)?;
+            let state = match msi::install(&target, &staged.0, &pkg.version, pkg.repair) {
+                Ok(state) => state,
+                Err(err) => {
+                    if let Ok(_original) = checked(&target, &old) {
+                        if !pkg.repair {
+                            let _ = fs::remove_file(&pending);
+                        }
+                        let _ = start(&target);
+                    }
+                    return Err(err);
+                }
+            };
+            if matches!(state, msi::InstallStatus::RestartRequired) {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    MB_ICONINFORMATION, MB_OK, MessageBoxW,
+                };
+                let msg = windows_core::HSTRING::from(
+                    "Windows Installer требует перезапустить компьютер. Lightning не будет открыт автоматически; после перезапуска запустите браузер для проверки комплекта.",
+                );
+                let title = windows_core::HSTRING::from("Обновление Axiom Lightning");
+                unsafe {
+                    let _ = MessageBoxW(None, &msg, &title, MB_ICONINFORMATION | MB_OK);
+                }
+                return Ok(true);
+            }
+            // MSI owns the registered files; never manually replace its EXE.
+            // Windows Installer rolls back failures before commit. If the
+            // registered update cannot be verified afterward, use explicit
+            // same-version repair; do not claim a successful rollout.
+            verify_installed(root, &release)
+                .context("MSI завершился, но полный комплект не совпадает. Запустите подписанное восстановление, не удаляя профиль")?;
+            candidate_health(&target, &fresh_probe(root)?)
+                .context("Комплект MSI установлен, но изолированный запуск не прошёл. Повторите подписанное восстановление")?;
+            fs::remove_file(&pending)
+                .context("Не удалось закрыть отметку проверки MSI; повторите восстановление")?;
+            start(&target).context("Запустите проверенный Lightning из меню Пуск")?;
+        }
     }
     Ok(true)
 }
@@ -454,6 +808,48 @@ pub fn run_if_helper() -> Result<bool> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn health_probe_cleanup_is_bounded_and_retries_only_the_disposable_path() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let profile = fresh_probe(root)?;
+        fs::create_dir(&profile)?;
+        let marker = probe_marker(&profile)?;
+        mark_health_ready(&profile)?;
+        assert_eq!(fs::read(profile.join(HEALTH_OK))?, marker);
+        let other = root.join("personal-profile");
+        fs::create_dir(&other)?;
+        fs::write(other.join("keep"), b"unrelated")?;
+        assert!(!cleanup_probe(&other, 1, std::time::Duration::ZERO));
+        let locked = profile.join("busy-webview");
+        fs::write(&locked, b"temporary")?;
+        let pin = pinned(&locked)?;
+        assert!(!cleanup_probe(&profile, 2, std::time::Duration::ZERO));
+        assert_eq!(fs::read(&locked)?, b"temporary");
+        let next = fresh_probe(root)?;
+        assert_ne!(next, profile);
+        assert_ne!(probe_marker(&next)?, marker);
+        assert!(!next.exists());
+        drop(pin);
+        assert!(cleanup_probe(&profile, 2, std::time::Duration::ZERO));
+        assert_eq!(fs::read(other.join("keep"))?, b"unrelated");
+        Ok(())
+    }
+    #[test]
+    fn msi_post_install_health_marker_is_version_specific_and_persistent() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        assert!(!msi_repair_pending(root));
+        let old = mark_msi_pending(root, "0.0.0")?;
+        assert!(!msi_repair_pending(root));
+        let pending = mark_msi_pending(root, super::super::CURRENT)?;
+        assert!(msi_repair_pending(root));
+        assert_eq!(mark_msi_pending(root, super::super::CURRENT)?, pending);
+        fs::remove_file(pending)?;
+        assert!(!msi_repair_pending(root));
+        assert!(old.exists());
+        Ok(())
+    }
     #[test]
     fn restart_retains_catalog_and_selected_profile() -> Result<()> {
         let base = Path::new("test-profile");

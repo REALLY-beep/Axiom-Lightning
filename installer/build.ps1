@@ -5,17 +5,24 @@ param(
     # Official builds derive a unique ProductCode from the UpgradeCode and full
     # release version. QA may pass a disposable code in an isolated fixture.
     [ValidatePattern('^\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}$')]
-    [string]$ProductCode
+    [string]$ProductCode,
+    # Historical, disposable 0.2.1 QA only; never use for a shipping package.
+    [switch]$LegacyFixture
 )
 
 $ErrorActionPreference = 'Stop'
 if (![IO.Path]::IsPathFullyQualified($Destination)) { throw '-Destination must be an absolute path' }
 $destinationPath = (Get-Item -LiteralPath $Destination).FullName
 $root = Split-Path -Parent $PSScriptRoot
+. "$PSScriptRoot/package-format.ps1"
 $cargo = Get-Content -LiteralPath (Join-Path $root 'Cargo.toml') -TotalCount 8
 $match = @($cargo | Select-String -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)"$')
 if ($match.Count -ne 1) { throw 'Cannot read the release version from Cargo.toml' }
 $version = $match[0].Matches[0].Groups[1].Value
+if ($LegacyFixture -and (!$ProductCode -or $version -ne '0.2.1' -or
+    $root -notmatch '[\\/]target[\\/](?:qa-|beta2-)[^\\/]+[\\/]')) {
+    throw 'Legacy MSI format is permitted only for the disposable 0.2.1 QA fixture.'
+}
 # Windows Installer compares only numeric major.minor.build fields. The full
 # SemVer (with a pre-release suffix) is kept in filenames, FullVersion and the
 # update signature; ProductVersion gets the numeric core (e.g. 0.3.0).
@@ -25,6 +32,13 @@ if ($version -notmatch '^(?<core>[0-9]+\.[0-9]+\.[0-9]+)(?:-[0-9A-Za-z.-]+)?$') 
 $productVersion = $Matches['core']
 $inputZip = Join-Path $destinationPath "Axiom-Lightning-Core-$version-win-x64.zip"
 $outputMsi = Join-Path $destinationPath "Axiom-Lightning-Setup-$version-x64.msi"
+$descriptor = Join-Path $destinationPath "Axiom-Lightning-Update-$version-x64.manifest.json"
+Confirm-LightningNoLink (Get-Item -LiteralPath $inputZip)
+foreach ($path in $outputMsi,$descriptor) {
+    if ((Test-Path -LiteralPath $path) -or (Test-Path -LiteralPath ($path+'.sig'))) {
+        throw "Use a fresh MSI/descriptor destination: $path"
+    }
+}
 $stage = (New-Item -ItemType Directory -Path "$PSScriptRoot/../target/msi-$([Guid]::NewGuid().ToString('N'))").FullName
 $msi = Join-Path $stage 'setup.msi'
 
@@ -82,11 +96,17 @@ foreach ($required in 'LICENSE', 'README.md', 'THIRD_PARTY.md', 'licenses') {
 $rule = Join-Path $bundle 'plugins/lightning-adblock.json'
 $adjacentRule = Join-Path $destinationPath 'plugins/lightning-adblock.json'
 if (!(Test-Path -LiteralPath $rule -PathType Leaf)) {
+    if (!$LegacyFixture) { throw 'Missing official AdBlock payload' }
     $null = New-Item -ItemType Directory -Force -Path "$bundle/plugins"
     Copy-Item -LiteralPath $adjacentRule -Destination $rule
 } elseif ((Test-Path -LiteralPath $adjacentRule -PathType Leaf) -and
     (Get-FileHash -LiteralPath $adjacentRule).Hash -ne (Get-FileHash -LiteralPath $rule).Hash) {
     throw 'The standalone and bundled AdBlock manifests differ'
+}
+if (!$LegacyFixture) {
+    $bundleMeta = Confirm-LightningBundle $bundle $version
+    $portable = Read-LightningPortablePackage (Join-Path $destinationPath "Axiom-Lightning-Update-$version-x64.lpkg") $version
+    Confirm-LightningSameBytes $portable.Bytes $bundleMeta.Bytes 'MSI input ZIP and portable package install manifest'
 }
 
 $directories = [Collections.Generic.List[string]]::new()
@@ -257,5 +277,16 @@ try {
         if ($handle) { [void][LightningMsi]::MsiCloseHandle($handle) }
     }
 }
-Copy-Item -LiteralPath $msi -Destination $outputMsi -Force
+Copy-Item -LiteralPath $msi -Destination $outputMsi
 Write-Output $outputMsi
+if (!$LegacyFixture) {
+    $descriptor = New-LightningReleaseDescriptor $destinationPath $version
+    $null = Confirm-LightningReleaseDescriptor $descriptor $version
+    $sums = Join-Path $destinationPath 'SHA256SUMS.txt'
+    if (Test-Path -LiteralPath $sums) { Confirm-LightningNoLink (Get-Item -LiteralPath $sums -Force) }
+    foreach ($asset in $outputMsi,$descriptor) {
+        (Get-FileHash -LiteralPath $asset).Hash.ToLowerInvariant()+'  '+(Split-Path -Leaf $asset) |
+            Add-Content -LiteralPath $sums -Encoding utf8NoBOM
+    }
+    Write-Output $descriptor
+}
