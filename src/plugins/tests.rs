@@ -12,6 +12,78 @@ const SHORTS_ID: &str = "hide-youtube-shorts";
 const WATCH: &str = include_str!("../../sdk/examples/watch-takeover.json");
 const WATCH_ID: &str = "watch-takeover";
 
+#[test]
+fn invalid_metadata_never_enters_catalog() {
+    for raw in [EXAMPLE, SHORTS] {
+        for (key, value) in [
+            ("id", json!("Bad ID")),
+            ("name", json!("\n")),
+            ("version", json!("bad")),
+        ] {
+            let mut manifest: Value = serde_json::from_str(raw).unwrap();
+            manifest[key] = value;
+            let raw = manifest.to_string();
+            assert!(Manifest::parse(&raw).is_err(), "{key}");
+            let dir = TempDir::new().unwrap();
+            let mut registry = Registry::open(dir.path());
+            assert!(
+                registry
+                    .apply(Request::Install { manifest: raw }, 0)
+                    .is_err()
+            );
+            assert!(Registry::open(dir.path()).views(0).is_empty());
+        }
+    }
+}
+
+#[test]
+fn validation_reports_normalized_scope() {
+    let mut manifest: Value = serde_json::from_str(SHORTS).unwrap();
+    manifest["page"]["css"][0]["domains"] = json!(["*.YouTube.COM"]);
+    let info = super::validate_manifest(&manifest.to_string()).unwrap();
+    assert_eq!(info["api_version"], "0.2");
+    assert_eq!(info["scopes"][0]["domains"], json!(["youtube.com"]));
+    assert_eq!(info["sha256"].as_str().unwrap().len(), 64);
+}
+
+#[test]
+fn reviewed_enable_rejects_stale_or_modified_manifest_and_preserves_disabled_state() {
+    let dir = TempDir::new().unwrap();
+    let mut registry = Registry::open(dir.path());
+    registry
+        .apply(
+            Request::Install {
+                manifest: SHORTS.into(),
+            },
+            0,
+        )
+        .unwrap();
+    let info = registry.manifest_info(SHORTS_ID).unwrap();
+    let digest = info["sha256"].as_str().unwrap();
+    let grants = || vec!["page.css".to_owned()];
+    assert_eq!(info["scopes"][0]["domains"], json!(["youtube.com"]));
+    assert!(
+        registry
+            .enable_reviewed(SHORTS_ID.into(), grants(), &"0".repeat(64), 0)
+            .is_err()
+    );
+    assert!(!registry.views(0)[0].enabled);
+    fs::write(
+        dir.path().join("plugins/plugin-hide-youtube-shorts.json"),
+        b"{}",
+    )
+    .unwrap();
+    assert!(registry.manifest_info(SHORTS_ID).is_err());
+    assert!(
+        registry
+            .enable_reviewed(SHORTS_ID.into(), grants(), digest, 0)
+            .is_err()
+    );
+    let reopened = Registry::open(dir.path());
+    assert!(!reopened.views(0)[0].enabled);
+    assert!(reopened.page_css().is_empty());
+}
+
 fn counter() -> Value {
     serde_json::from_str(EXAMPLE).unwrap()
 }

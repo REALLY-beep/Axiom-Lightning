@@ -8,7 +8,7 @@ use std::{
 };
 
 const LIMIT: usize = 64 * 1024;
-const USAGE: &str = "agent --session NAME <capabilities | tabs [list] | activate N | close N | open URL | inspect [--interactive] | dom SELECTOR [--limit N] | click @N | type @N TEXT | wait --text TEXT [--timeout-ms N] | screenshot [PATH] | downloads [list] | log | stop | run JSON_ARRAY | mcp>";
+const USAGE: &str = "agent --session NAME <capabilities | tabs [list] | activate N | close N | open URL | inspect [--interactive] | dom SELECTOR [--limit N] | click @N | type @N TEXT | wait --text TEXT [--timeout-ms N] | screenshot [PATH] | downloads [list] | log | stop | plugin_validate FILE | plugin_list | plugin_install FILE | plugin_enable ID GRANTS_JSON | plugin_disable ID | plugin_remove ID | run JSON_ARRAY | mcp>";
 
 pub fn run(args: &[String], mut call: impl FnMut(Value) -> Result<Value>) -> Result<()> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
@@ -47,6 +47,16 @@ fn save_png(path: &str, result: &Value) -> Result<Value> {
 
 fn parse_cli(args: &[&str]) -> Result<Value> {
     let params = match args {
+        ["plugin_validate" | "plugin_install", path] => {
+            let raw = crate::plugins::read_manifest_file(std::path::Path::new(path))
+                .map_err(anyhow::Error::msg)?;
+            json!({"manifest":raw})
+        }
+        ["plugin_list"] => json!({}),
+        ["plugin_enable", id, grants] => {
+            json!({"id":id,"grants":serde_json::from_str::<Value>(grants)?})
+        }
+        ["plugin_disable" | "plugin_remove", id] => json!({"id":id}),
         ["capabilities"]
         | ["tabs" | "downloads" | "inspect" | "screenshot" | "log" | "stop"]
         | ["tabs" | "downloads", "list"]
@@ -76,6 +86,36 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
         "capabilities",
         "Describe agent capabilities, access modes, tools, and limits. Works without a running session.",
         &[],
+    ),
+    (
+        "plugin_validate",
+        "Validate a JSON plugin manifest without installing it.",
+        &["manifest"],
+    ),
+    (
+        "plugin_list",
+        "List plugins in this isolated agent session.",
+        &[],
+    ),
+    (
+        "plugin_install",
+        "Install a manifest disabled after native user confirmation.",
+        &["manifest"],
+    ),
+    (
+        "plugin_enable",
+        "Enable an installed plugin after native confirmation of exact permissions.",
+        &["id", "grants"],
+    ),
+    (
+        "plugin_disable",
+        "Disable an isolated session plugin after confirmation.",
+        &["id"],
+    ),
+    (
+        "plugin_remove",
+        "Remove an isolated session plugin after confirmation.",
+        &["id"],
     ),
     ("tabs", "List tabs in this session.", &[]),
     ("activate", "Activate a tab by its ID.", &["tab"]),
@@ -142,6 +182,8 @@ fn schema(keys: &[&str], step: Option<&str>) -> Value {
             required.push(key);
         }
         properties[key] = match key {
+            "grants" => json!({"type":"array","items":{"type":"string"},"maxItems":16}),
+            "manifest" => json!({"type":"string","maxLength":65536}),
             "tab" => json!({"type":"integer","minimum":0}),
             "ref" => json!({"type":"string","pattern":"^@[0-9]+$"}),
             "name" => json!({"type":"string","minLength":1}),
@@ -218,6 +260,13 @@ pub(super) fn validate(args: &mut Value, step: bool) -> Result<()> {
             .get_mut(key)
             .with_context(|| format!("Missing {key}"))?;
         let valid = match key {
+            "grants" => value
+                .as_array()
+                .is_some_and(|v| v.len() <= 16 && v.iter().all(Value::is_string)),
+            "manifest" => value.as_str().is_some_and(|v| v.len() <= 65536),
+            "id" => value
+                .as_str()
+                .is_some_and(|v| v.len() <= 64 && !v.is_empty()),
             "tab" => value.is_u64(),
             "name" => value.as_str().is_some_and(|s| !s.is_empty()),
             "timeout_ms" => matches!(value.as_u64(), Some(1..=30000)),
@@ -248,12 +297,36 @@ pub(super) fn validate(args: &mut Value, step: bool) -> Result<()> {
 
 const RESOURCE_URI: &str = "lightning://capabilities";
 
-const INSTRUCTIONS: &str = "Axiom Lightning is a Windows/WebView2 browser that exposes an isolated agent browsing session with its own WebView2 profile over CLI and MCP. Start with tools/list, then call `capabilities` (or read resource `lightning://capabilities`) for the full machine-readable map of tools, limits and boundaries. Typical flow: `open` a URL (the user must confirm each new site origin), then read the page with `inspect` or `dom` before using `click`, `type`, `wait` or `screenshot`. Access modes: read (read-only tools only), confirm (the user confirms each click, type, screenshot and download) and auto (after origin approval, clicks, typing and screenshots run without prompts; downloads still ask). Read-only tools (capabilities, tabs, inspect, dom, wait, downloads list, log) never change the page. Limits: 16 tabs per session, inspect returns up to 200 elements and 16000 text chars, dom takes a CSS selector up to 256 chars and limit 1..=50 (default 20), wait timeout 1..=30000 ms, request line 64 KiB, screenshots are PNG. Not supported: arbitrary JavaScript evaluation, frames, reading form control values/passwords/cookies/HTML, file uploads, plugin installation, or access to the user's normal browser tabs.";
+const INSTRUCTIONS: &str = "Axiom Lightning is a Windows/WebView2 browser that exposes an isolated agent browsing session with its own WebView2 profile over CLI and MCP. Start with tools/list, then call `capabilities` (or read resource `lightning://capabilities`) for the full machine-readable map of tools, limits and boundaries. Typical flow: `open` a URL (the user must confirm each new site origin), then read the page with `inspect` or `dom` before using `click`, `type`, `wait` or `screenshot`. Access modes: read (read-only tools only), confirm (the user confirms each click, type, screenshot and download) and auto (after origin approval, clicks, typing and screenshots run without prompts; downloads still ask). Read-only tools (capabilities, tabs, inspect, dom, wait, downloads list, log) never change the page. Limits: 16 tabs per session, inspect returns up to 200 elements and 16000 text chars, dom takes a CSS selector up to 256 chars and limit 1..=50 (default 20), wait timeout 1..=30000 ms, request line 64 KiB, screenshots are PNG. Not supported: arbitrary JavaScript evaluation, frames, reading form control values/passwords/cookies/HTML, file uploads, or access to normal browser tabs or plugins. Plugin changes require native confirmation and apply only to the isolated session. Read mode cannot change plugins.";
 
 const TOOL_LIMITS: &[(&str, &str)] = &[
     (
         "capabilities",
         "No session or worker required; no side effects.",
+    ),
+    (
+        "plugin_validate",
+        "Manifest JSON string, maximum 64 KiB. No installation.",
+    ),
+    (
+        "plugin_list",
+        "Read-only metadata for the isolated session.",
+    ),
+    (
+        "plugin_install",
+        "Native confirmation required. Installs disabled in the isolated session.",
+    ),
+    (
+        "plugin_enable",
+        "Native confirmation required. Grants must match manifest permissions exactly.",
+    ),
+    (
+        "plugin_disable",
+        "Native confirmation required. Isolated session only.",
+    ),
+    (
+        "plugin_remove",
+        "Native confirmation required. Isolated session only.",
     ),
     ("tabs", "Up to 16 tabs per session."),
     ("activate", "Tab id from tabs."),
@@ -313,7 +386,7 @@ pub fn capabilities() -> Value {
             json!({
                 "name": name,
                 "description": description,
-                "readOnly": matches!(name, "capabilities" | "tabs" | "inspect" | "dom" | "wait" | "downloads" | "log"),
+                "readOnly": matches!(name, "capabilities" | "plugin_validate" | "plugin_list" | "tabs" | "inspect" | "dom" | "wait" | "downloads" | "log"),
                 "limits": limits
             })
         })
@@ -342,7 +415,7 @@ pub fn capabilities() -> Value {
             "Nested frames and iframes",
             "Reading values of password, file, hidden or other form controls, cookies, localStorage or raw HTML",
             "File upload pickers",
-            "Installing or managing plugins through the agent CLI/MCP endpoint",
+            "Managing plugins in the normal browser profile",
             "Controlling the user's normal browser tabs or profile",
             "Network requests outside approved origins or request interception",
             "Downloads without confirmation in confirm/auto modes; any downloads in read mode"
@@ -645,7 +718,7 @@ mod tests {
         assert_eq!(caps["inputSchema"]["properties"], json!({}));
         assert_eq!(caps["inputSchema"]["required"], json!([]));
         assert_eq!(caps["inputSchema"]["additionalProperties"], false);
-        assert_eq!(tools.len(), if cfg!(feature = "skydive") { 15 } else { 14 });
+        assert_eq!(tools.len(), if cfg!(feature = "skydive") { 21 } else { 20 });
     }
 
     #[test]
@@ -694,9 +767,19 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), if cfg!(feature = "skydive") { 15 } else { 14 });
+        assert_eq!(names.len(), if cfg!(feature = "skydive") { 21 } else { 20 });
         assert!(names.contains(&"capabilities"));
         assert!(names.contains(&"dom"));
+        for name in [
+            "plugin_validate",
+            "plugin_list",
+            "plugin_install",
+            "plugin_enable",
+            "plugin_disable",
+            "plugin_remove",
+        ] {
+            assert!(names.contains(&name));
+        }
         assert_eq!(names.contains(&"run"), cfg!(feature = "skydive"));
         let dom = caps["tools"]
             .as_array()
@@ -718,7 +801,29 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|v| v.as_str().unwrap().contains("plugins"))
+                .any(|v| v.as_str().unwrap().contains("normal browser profile"))
+        );
+    }
+
+    #[test]
+    fn plugin_commands_validate_inputs_and_expose_permissions() {
+        let request = parse_cli(&["plugin_enable", "demo", "[\"page.css\"]"]).unwrap();
+        assert_eq!(
+            request,
+            json!({"action":"plugin_enable","id":"demo","grants":["page.css"]})
+        );
+        assert!(parse_cli(&["plugin_enable", "demo", "null"]).is_err());
+        let mut bad = json!({"action":"plugin_enable","id":"demo","grants":["page.css",7]});
+        assert!(validate(&mut bad, false).is_err());
+        let mut extra = json!({"action":"plugin_list","profile":"default"});
+        assert!(validate(&mut extra, false).is_err());
+        let mut install = json!({"action":"plugin_install","manifest":"{}"});
+        assert!(validate(&mut install, true).is_err());
+        let tools = tools();
+        let enable = tools.iter().find(|t| t["name"] == "plugin_enable").unwrap();
+        assert_eq!(
+            enable["inputSchema"]["properties"]["grants"]["type"],
+            "array"
         );
     }
 
@@ -807,7 +912,7 @@ mod tests {
         assert!(instructions.contains("dom"));
         assert_eq!(
             responses[1]["result"]["tools"].as_array().unwrap().len(),
-            if cfg!(feature = "skydive") { 15 } else { 14 }
+            if cfg!(feature = "skydive") { 21 } else { 20 }
         );
         assert_eq!(responses[2]["result"]["content"][0]["text"], "[1,2]");
         assert_eq!(

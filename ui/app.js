@@ -208,7 +208,7 @@ document.addEventListener('click', event => {
     send(b.dataset.cmd);
   }
   if (b.dataset.theme || b.dataset.layout) {
-    send('appearance', {theme: b.dataset.theme || state.theme, layout: b.dataset.layout || state.layout});
+    send('appearance', {theme: b.dataset.theme || state.theme, layout: b.dataset.layout || state.layout, reset_custom: !!b.dataset.theme});
   }
   if (b.dataset.engine) {
     send('search_engine', {engine: b.dataset.engine});
@@ -480,25 +480,48 @@ function stillValid() {
   return state.plugins.some(p => p.id === pending.id && identity(p) === pending.snapshot);
 }
 function ask(p, action) {
-  pending = {id: p.id, snapshot: identity(p), action};
+  pending = {id: p.id, snapshot: identity(p), action, info: null};
   const enabling = action === 'enable';
   $('#prompt').textContent = (enabling ? 'Включить' : 'Удалить') + ' «' + p.name + '»?';
   $('#details').textContent = p.id + ' · v' + p.version;
-  const lines = enabling ? p.permissions.map(permissionLabel) : [];
-  $('#permissions').replaceChildren(...lines.map(line => element('li', line)));
-  $('#details').append(element('span', enabling ?
-    lines.length ? 'Плагин запрашивает следующие права' : 'Дополнительные права не требуются.' :
-    'Плагин будет удалён из профиля. Для повторной установки понадобится его файл JSON.'));
+  $('#permissions').replaceChildren();
   $('#accept').textContent = enabling ? 'Разрешить и включить' : 'Подтвердить удаление';
+  $('#accept').disabled = enabling;
+  if (enabling) $('#details').append(element('span', 'Загружаем разрешения…'));
+  else $('#details').append(element('span', 'Плагин будет удалён из профиля. Для повторной установки понадобится его файл JSON.'));
   openPanel(confirmDialog);
+  if (enabling) send('plugin_info', {id:p.id});
+}
+function receivePluginInfo(message) {
+  if (!pending || pending.action !== 'enable' || pending.id !== message.id || !stillValid() || !confirmDialog.open) return;
+  const p = state.plugins.find(plugin => plugin.id === pending.id);
+  const info = message.info;
+  if (message.error || !info || info.id !== p.id || info.name !== p.name || info.version !== p.version ||
+      JSON.stringify(info.permissions) !== JSON.stringify(p.permissions) ||
+      !/^[0-9a-f]{64}$/.test(info.sha256) || !Array.isArray(info.scopes)) {
+    pending = null;
+    confirmDialog.close();
+    return notice(message.error || 'Манифест изменился. Проверьте плагин ещё раз.');
+  }
+  pending.info = info;
+  $('#details').textContent = p.id + ' · v' + p.version;
+  const lines = info.permissions.map(permissionLabel);
+  for (const scope of info.scopes) {
+    const domains = scope.domains.join(', ');
+    const paths = !scope.paths.length || scope.paths.includes('/') ? 'все пути' : scope.paths.join(', ') + ' и вложенные страницы';
+    lines.push('Сайты с поддоменами · ' + domains + ' · ' + paths);
+  }
+  $('#permissions').replaceChildren(...lines.map(line => element('li', line)));
+  $('#accept').disabled = false;
 }
 $('#accept').onclick = () => {
   if (!pending || !stillValid()) return confirmDialog.close();
-  const {id, action} = pending;
-  const grants = state.plugins.find(p => p.id === id).permissions;
+  const {id, action, info} = pending;
+  if (action === 'enable' && !info) return;
   pending = null;
   confirmDialog.close();
-  plugin(action, action === 'enable' ? {id, grants} : {id});
+  if (action === 'enable') send('plugin_enable', {id, grants:info.permissions, sha256:info.sha256});
+  else plugin(action, {id});
 };
 $('#install').onclick = () => $('#file').click();
 $('#file').onchange = async event => {
@@ -804,12 +827,13 @@ function update(next) {
   const switched = old.active !== state.active || old.layout !== state.layout;
   if (old.layout !== state.layout) root.dataset.layout = state.layout;
   if (old.theme !== state.theme) root.dataset.theme = state.theme;
+  if (JSON.stringify(old.customTheme) !== JSON.stringify(state.customTheme)) applyCustomTheme(state.customTheme);
   renderNetworkMonitor(old.networkMonitor);
   if (old.search?.engine !== state.search.engine || old.search?.style !== state.search.style) {
     renderSearch(state.search);
   }
   if (!previous || old.layout !== state.layout || old.theme !== state.theme) {
-    for (const b of $('#appearance').querySelectorAll('button')) {
+    for (const b of $('#appearance').querySelectorAll('button[data-theme],button[data-layout]')) {
       b.setAttribute('aria-pressed', b.dataset.theme === state.theme || b.dataset.layout === state.layout);
     }
   }
@@ -964,6 +988,7 @@ window.lightning = {
     else if (message.type === 'adblock') renderAdblock(message);
     else if (message.type === 'network' && state.networkMonitor === true) renderRates(message);
     else if (message.type === 'updates') renderUpdates(message);
+    else if (message.type === 'plugin_info') receivePluginInfo(message);
     else if (message.type === 'notice') notice(message.text);
     else if (message.type === 'dismiss_popup') closePanels();
     else if (message.type === 'focus_address') focusAddress();
@@ -978,3 +1003,26 @@ for (const target of [page, ...panels]) observer.observe(target);
 window.addEventListener('resize', layout);
 // Wait for all deferred shell modules before requesting the initial state.
 window.addEventListener('DOMContentLoaded', () => send('ready'), {once:true});
+
+function applyCustomTheme(theme) {
+  const keys = ['--bg','--panel','--text','--muted','--subtle','--signal','--accent','--pulse-ink','--shell','--address-bg','--start-bg','--wordmark','--tab-text'];
+  for (const key of keys) root.style.removeProperty(key);
+  root.toggleAttribute('data-custom-theme', !!theme);
+  if (!theme) { $('#themeStatus').textContent = ''; return; }
+  const p = theme.package;
+  const colors = [p.background,p.panel,p.text,p.text,p.text,p.accent,p.accent,theme.ink,p.background,p.panel,p.background,p.text,p.text];
+  keys.forEach((key,i) => root.style.setProperty(key, colors[i]));
+  $('#themeStatus').textContent = 'Активная тема · ' + p.name;
+}
+$('#themeFile').addEventListener('change', async event => {
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (!file) return;
+  try {
+    if (file.size > 4096) throw new Error('Размер темы превышает 4 КиБ');
+    const pkg = JSON.parse(await file.text());
+    if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) throw new Error('Invalid theme');
+    send('custom_theme', {package:pkg});
+  } catch (error) { notice('Не удалось прочитать тему. Проверьте JSON и размер файла.'); }
+});
+$('#resetTheme').addEventListener('click', () => send('custom_theme', {package:null}));

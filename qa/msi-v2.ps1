@@ -1,10 +1,12 @@
 #requires -Version 7.2
 # Native Windows Installer acceptance in a completely separate synthetic family.
+# Beta.6 uses synthetic previous artifacts from the portable fixture, not a published binary.
 # Calls the real msi::install module (MsiInstallProductW), not the installed app's
 # updater or official MSI. No production key, network, real shortcuts or profile.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Destination,
+    [string]$PreviousDirectory,
     [switch]$SkipMissingLocation
 )
 $ErrorActionPreference='Stop'
@@ -16,7 +18,8 @@ $version=@(Get-Content -LiteralPath "$lightning/Cargo.toml" -TotalCount 8|Select
 $previousVersion = switch ($version) {
     '0.3.0-beta.2' { '0.3.0-beta.1' }
     '0.3.0-beta.4' { '0.3.0-beta.3' }
-    default { throw 'This disposable acceptance only supports beta.1 -> beta.2 or beta.3 -> beta.4' }
+    '0.3.0-beta.6' { '0.3.0-beta.5' }
+    default { throw 'Unsupported disposable acceptance version' }
 }
 $dest=(Get-Item -LiteralPath $Destination).FullName
 $null=Confirm-LightningReleaseDescriptor "$dest/Axiom-Lightning-Update-$version-x64.manifest.json" $version
@@ -92,6 +95,7 @@ function New-NativeMsiHarness([string]$Name) {
     if($native -ceq $patched -or $patched.Contains('52C0F4B2-ADCE-43EF-98FE-C90BE69F0194')){throw 'Native harness did not isolate MSI family'}
     [IO.File]::WriteAllText("$dir/src/msi.rs",$patched)
     $entry=@'
+#[allow(dead_code)]
 mod msi;
 fn main() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
@@ -216,7 +220,9 @@ try {
     New-SetupFixture
     $oldArtifact=(New-Item -ItemType Directory -Path "$fixtureRoot/previous-artifacts").FullName
     $newArtifact=(New-Item -ItemType Directory -Path "$fixtureRoot/candidate-artifacts").FullName
-    $old=New-FixtureMsi $previousVersion "$lightning/dist/$previousVersion/axiom-lightning.exe" $setup.Old $oldArtifact
+    if (!$PreviousDirectory) {$PreviousDirectory=Join-Path $lightning "dist/$previousVersion"}
+    $previousRoot=(Get-Item -LiteralPath $PreviousDirectory).FullName
+    $old=New-FixtureMsi $previousVersion "$previousRoot/axiom-lightning.exe" $setup.Old $oldArtifact -BaseZip "$previousRoot/Axiom-Lightning-Core-$previousVersion-win-x64.zip"
     $new=New-FixtureMsi $version "$dest/axiom-lightning.exe" $setup.New $newArtifact -BaseZip "$dest/Axiom-Lightning-Core-$version-win-x64.zip"
     $oldDescriptor=Confirm-LightningReleaseDescriptor "$oldArtifact/Axiom-Lightning-Update-$previousVersion-x64.manifest.json" $previousVersion
     $newDescriptor=Confirm-LightningReleaseDescriptor "$newArtifact/Axiom-Lightning-Update-$version-x64.manifest.json" $version

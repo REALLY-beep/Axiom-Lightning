@@ -473,3 +473,18 @@ dialog[open] > * { animation:revealControl .16s var(--ease) }
   .updateProgress i { width:100%; opacity:.38; transform:none }
   #updateResult[data-state=busy] #updateStatus::before { opacity:.75; transform:none }
 }
+
+/* Imported palettes use the validated surfaces for interactive controls too. */
+:root[data-custom-theme] {
+  --key: var(--panel);
+  --key-hover: var(--bg);
+  --tab-surface: var(--panel);
+  --toolbar: var(--panel);
+  --bezel: var(--panel);
+  --search-bg: var(--panel);
+  --surface: var(--panel);
+  --ambient: var(--bg);
+  --wash: var(--panel);
+  --hover: var(--bg);
+  --primary-hover: var(--signal);
+}

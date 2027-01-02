@@ -78,6 +78,27 @@ struct Entry {
     error: Option<String>,
 }
 
+/// Read only the explicitly selected manifest, with the same size and file checks as installation.
+pub fn read_manifest_file(path: &Path) -> Result<String, String> {
+    storage::read(path, manifest::MAX_READ).map_err(|_| "Не удалось прочитать манифест".into())
+}
+
+/// Validate without writing to the registry or granting permissions.
+pub fn validate_manifest(raw: &str) -> Result<serde_json::Value, String> {
+    let manifest = Manifest::parse(raw)?;
+    let scopes: Vec<_> = manifest
+        .page_css()
+        .iter()
+        .map(|r| serde_json::json!({"domains":r.domains,"paths":r.paths}))
+        .collect();
+    Ok(
+        serde_json::json!({"id":manifest.id,"name":manifest.name,"version":manifest.version,
+        "api_version":manifest.api_version(),"permissions":manifest.permissions,"scopes":scopes,
+        "scope_note":"Domains include subdomains; empty paths means the entire site.",
+        "sha256":digest(raw)}),
+    )
+}
+
 fn digest(raw: &str) -> String {
     format!("{:x}", Sha256::digest(raw.as_bytes()))
 }
@@ -165,6 +186,10 @@ pub struct Registry {
 
 impl Registry {
     pub fn open(root: &Path) -> Self {
+        Self::open_with_loading(root, true)
+    }
+
+    pub fn open_with_loading(root: &Path, load: bool) -> Self {
         let directory = root.join("plugins");
         let catalog = storage::catalog(&directory);
         let invalid_index = catalog.is_err();
@@ -174,7 +199,8 @@ impl Registry {
         let mut entries = catalog.unwrap_or_default();
         for entry in &mut entries {
             // Do not even stat the manifest of a disabled plugin.
-            if entry.consent.is_some()
+            if load
+                && entry.consent.is_some()
                 && let Err(error) = entry.load(&directory)
             {
                 entry.error = Some(error);
@@ -221,6 +247,30 @@ impl Registry {
             .iter()
             .filter_map(Entry::active)
             .any(|manifest| !manifest.page_css().is_empty())
+    }
+
+    pub fn enable_reviewed(
+        &mut self,
+        id: String,
+        grants: Vec<String>,
+        sha256: &str,
+        tab_count: usize,
+    ) -> Result<Option<String>, String> {
+        let entry = &self.entries[self.position(&id)?];
+        if entry.digest != sha256 {
+            return Err(CHANGED.into());
+        }
+        self.apply(PluginRequest::Enable { id, grants }, tab_count)
+    }
+
+    pub fn manifest_info(&self, id: &str) -> Result<serde_json::Value, String> {
+        let entry = &self.entries[self.position(id)?];
+        let raw = storage::read(&entry.path(&self.directory), manifest::MAX_READ)
+            .map_err(|_| "Не удалось прочитать файл плагина")?;
+        if digest(&raw) != entry.digest {
+            return Err(CHANGED.into());
+        }
+        validate_manifest(&raw)
     }
 
     fn position(&self, id: &str) -> Result<usize, String> {

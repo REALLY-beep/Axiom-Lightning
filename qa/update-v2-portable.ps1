@@ -19,8 +19,14 @@ param(
 $ErrorActionPreference='Stop'
 $repo=(Get-Item -LiteralPath (Split-Path -Parent $PSScriptRoot)).FullName
 $target=(Get-Item -LiteralPath "$repo/target").FullName
-$oldVersion='0.3.0-beta.1'
-$newVersion='0.3.0-beta.2'
+# Synthetic source snapshots, not published Beta binaries. A fresh test key
+# and loopback transport are used. This does not verify GitHub or production signing.
+$newVersion=@(Get-Content -LiteralPath "$repo/Cargo.toml" -TotalCount 8|Select-String -Pattern '^version = "([^"]+)"$')[0].Matches[0].Groups[1].Value
+$oldVersion=switch ($newVersion) {
+    '0.3.0-beta.2' { '0.3.0-beta.1' }
+    '0.3.0-beta.6' { '0.3.0-beta.5' }
+    default { throw 'Unsupported synthetic version pair' }
+}
 function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 function SaveJson([string]$Path,$Object) {
     [IO.File]::WriteAllText($Path, ($Object|ConvertTo-Json -Depth 12), [Text.UTF8Encoding]::new($false))
@@ -112,12 +118,12 @@ function SignFixtureAsset([Security.Cryptography.ECDsa]$Key,[string]$Path,[strin
 function CopyCandidate([string]$newSource) {
     # Copy only build inputs, docs and packaging scripts; ignore personal data,
     # outputs, repository metadata, signing keys and intermediate QA results.
-    foreach ($item in '.cargo','Cargo.toml','Cargo.lock','build.rs','src','ui','sdk','plugins','tests','installer','LICENSE','README.md','AGENT.md','THIRD_PARTY.md','SECURITY.md','TOOLS.md','ADBLOCK.md','DEPENDENCIES.md','QA.md','CONTRACT.md','UPDATES.md','ROADMAP.md','BUGS.md','sign-release.ps1','package.ps1','install-local.ps1','.gitignore') {
+    foreach ($item in '.cargo','Cargo.toml','Cargo.lock','build.rs','src','ui','sdk','plugins','resources','tests','installer','LICENSE','README.md','AGENT.md','THIRD_PARTY.md','SECURITY.md','TOOLS.md','ADBLOCK.md','DEPENDENCIES.md','QA.md','CONTRACT.md','UPDATES.md','ROADMAP.md','BUGS.md','sign-release.ps1','package.ps1','install-local.ps1','.gitignore') {
         Copy-Item -LiteralPath "$repo/$item" -Destination $newSource -Recurse
     }
     foreach ($folder in 'qa','bench') {
         $null=New-Item -ItemType Directory -Path "$newSource/$folder"
-        Get-ChildItem -LiteralPath "$repo/$folder" -File | Where-Object Extension -In '.cs','.ps1','.py','.md','.js' | Copy-Item -Destination "$newSource/$folder"
+        Get-ChildItem -LiteralPath "$repo/$folder" -File | Where-Object Extension -In '.cs','.ps1','.py','.md','.js','.cjs' | Copy-Item -Destination "$newSource/$folder"
     }
     if ((Get-Content -LiteralPath "$newSource/Cargo.toml" -TotalCount 5) -cnotcontains "version = `"$newVersion`"") {throw 'Wrong new beta version'}
     NewHttpAdapter $newSource
@@ -128,12 +134,12 @@ if ($PSCmdlet.ParameterSetName -eq 'Prepare') {
     $oldSource="$fixture/old-source"; $newSource="$fixture/new-source"
     $null=New-Item -ItemType Directory -Path $oldSource,$newSource
     # Snapshot once, then copy snapshot to create the synthetic prior version.
-    foreach ($item in '.cargo','Cargo.toml','Cargo.lock','build.rs','src','ui','sdk','plugins','tests','installer','LICENSE','README.md','AGENT.md','THIRD_PARTY.md','SECURITY.md','TOOLS.md','ADBLOCK.md','DEPENDENCIES.md','QA.md','CONTRACT.md','UPDATES.md','ROADMAP.md','BUGS.md','sign-release.ps1','package.ps1','install-local.ps1','.gitignore') {
+    foreach ($item in '.cargo','Cargo.toml','Cargo.lock','build.rs','src','ui','sdk','plugins','resources','tests','installer','LICENSE','README.md','AGENT.md','THIRD_PARTY.md','SECURITY.md','TOOLS.md','ADBLOCK.md','DEPENDENCIES.md','QA.md','CONTRACT.md','UPDATES.md','ROADMAP.md','BUGS.md','sign-release.ps1','package.ps1','install-local.ps1','.gitignore') {
         Copy-Item -LiteralPath "$repo/$item" -Destination $newSource -Recurse
     }
     foreach ($folder in 'qa','bench') {
         $null=New-Item -ItemType Directory -Path "$newSource/$folder"
-        Get-ChildItem -LiteralPath "$repo/$folder" -File | Where-Object Extension -In '.cs','.ps1','.py','.md','.js' | Copy-Item -Destination "$newSource/$folder"
+        Get-ChildItem -LiteralPath "$repo/$folder" -File | Where-Object Extension -In '.cs','.ps1','.py','.md','.js','.cjs' | Copy-Item -Destination "$newSource/$folder"
     }
     if ((Get-Content -LiteralPath "$newSource/Cargo.toml" -TotalCount 5) -cnotcontains ('version = "'+$newVersion+'"')) {throw 'Wrong new beta version'}
     Get-ChildItem -LiteralPath $newSource -Force | Copy-Item -Destination $oldSource -Recurse

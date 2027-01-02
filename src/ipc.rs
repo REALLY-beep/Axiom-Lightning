@@ -60,9 +60,14 @@ pub enum Command {
     Maximize,
     CloseWindow,
     Drag,
+    CustomTheme {
+        package: serde_json::Value,
+    },
     Appearance {
         layout: Layout,
         theme: Theme,
+        #[serde(default)]
+        reset_custom: bool,
     },
     SearchEngine {
         engine: SearchEngine,
@@ -107,6 +112,14 @@ pub enum Command {
     },
     DownloadUpdate,
     InstallUpdate,
+    PluginInfo {
+        id: String,
+    },
+    PluginEnable {
+        id: String,
+        grants: Vec<String>,
+        sha256: String,
+    },
     Plugin {
         request: PluginRequest,
     },

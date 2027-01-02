@@ -118,7 +118,7 @@ fn confirm(session: &str, origin: &str, action: &str, label: &str) -> bool {
     let label: String = label
         .chars()
         .filter(|c| !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-        .take(100)
+        .take(256)
         .collect();
     let message = HSTRING::from(format!(
         "Сеанс {session}\nСайт {origin}\n\nРазрешить {action}?\n{label}"
@@ -132,6 +132,54 @@ fn confirm(session: &str, origin: &str, action: &str, label: &str) -> bool {
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
         ) == IDYES
     }
+}
+
+fn agent_plugin_info(raw: &str) -> Result<Value> {
+    let info = crate::plugins::validate_manifest(raw).map_err(anyhow::Error::msg)?;
+    ensure!(
+        info["permissions"]
+            .as_array()
+            .is_some_and(|p| p.iter().all(|v| v == "page.css")),
+        "Only page.css plugins are supported in agent sessions"
+    );
+    Ok(info)
+}
+
+fn confirm_plugin(session: &str, action: &str, info: &Value) -> Result<()> {
+    let mut details = format!(
+        "{} · {}\nAPI {}\nРазрешения {}\nSHA-256 {}\n",
+        info["id"].as_str().unwrap_or(""),
+        info["version"].as_str().unwrap_or(""),
+        info["api_version"].as_str().unwrap_or(""),
+        info["permissions"],
+        info["sha256"].as_str().unwrap_or("")
+    );
+    if let Some(scopes) = info["scopes"].as_array() {
+        for scope in scopes {
+            details.push_str(&format!(
+                "\nДомены {} · пути {}",
+                scope["domains"], scope["paths"]
+            ));
+        }
+    }
+    ensure!(
+        details.len() <= 6000,
+        "Plugin scope too large for confirmation"
+    );
+    let message = HSTRING::from(format!(
+        "Сеанс {session} · изолированный профиль\n\nРазрешить {action}?\nДомены включают поддомены. Пустые пути означают весь сайт.\n\n{details}"
+    ));
+    // SAFETY: the message remains alive during the synchronous dialog.
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            &message,
+            w!("Lightning · Управление плагинами"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+        )
+    };
+    ensure!(answer == IDYES, "User denied action");
+    Ok(())
 }
 
 fn truncate_json(value: &mut Value, max: usize) {
@@ -211,6 +259,7 @@ fn bound_dom(result: &mut Value, limit: usize) -> Result<()> {
 struct Tab {
     access: Policy,
     id: u64,
+    css: Option<crate::plugins::page_css::Subscription>,
     view: WebView,
     title: Rc<RefCell<String>>,
     loaded: Rc<Cell<bool>>,
@@ -273,6 +322,7 @@ struct Host<'a> {
     next_ref: u64,
     downloads: Rc<RefCell<Vec<Value>>>,
     context: WebContext,
+    plugins: crate::plugins::Registry,
     window: Window,
 }
 impl Host<'_> {
@@ -425,6 +475,7 @@ impl Host<'_> {
             "Page.setInterceptFileChooserDialog",
             json!({"enabled":true}),
         )?;
+        let css = crate::plugins::page_css::attach(&view, self.plugins.page_css());
         view.load_url(url)?;
         poll(Duration::from_secs(15), || Ok(loaded.get().then_some(())))?;
         let id = self.next_id;
@@ -436,6 +487,7 @@ impl Host<'_> {
             title,
             loaded,
             world,
+            css,
         };
         tab.origin()?;
         let info = json!({"id":id,"url":tab.view.url()?,"title":*tab.title.borrow()});
@@ -557,8 +609,91 @@ impl Host<'_> {
         result
     }
 
+    fn plugin_command(&mut self, r: &Value, action: &str) -> Result<Value> {
+        use crate::plugins::PluginRequest;
+        if action == "plugin_validate" {
+            return crate::plugins::validate_manifest(
+                r["manifest"].as_str().context("Missing manifest")?,
+            )
+            .map_err(anyhow::Error::msg);
+        }
+        if action == "plugin_list" {
+            return Ok(json!({"plugins":self.plugins.views(self.tabs.len())}));
+        }
+        ensure!(self.scope.interact, "Plugin changes disabled in read mode");
+        let request: PluginRequest = match action {
+            "plugin_install" => {
+                let raw = r["manifest"].as_str().context("Missing manifest")?;
+                let info = agent_plugin_info(raw)?;
+                confirm_plugin(self.name, "установку плагина выключенным", &info)?;
+                PluginRequest::Install {
+                    manifest: raw.to_owned(),
+                }
+            }
+            "plugin_enable" | "plugin_disable" | "plugin_remove" => {
+                let id = r["id"].as_str().context("Missing id")?;
+                let views = self.plugins.views(self.tabs.len());
+                let entry = views
+                    .iter()
+                    .find(|p| p.id == id)
+                    .context("Plugin not installed")?;
+                if action == "plugin_enable" {
+                    let grants: Vec<String> = serde_json::from_value(r["grants"].clone())?;
+                    ensure!(
+                        grants.len() == entry.permissions.len()
+                            && entry.permissions.iter().all(|p| grants.contains(p)),
+                        "Permissions must match manifest"
+                    );
+                    let info = self.plugins.manifest_info(id).map_err(anyhow::Error::msg)?;
+                    ensure!(
+                        info["permissions"]
+                            .as_array()
+                            .is_some_and(|p| p.iter().all(|v| v == "page.css")),
+                        "Only page.css plugins are supported in agent sessions"
+                    );
+                    confirm_plugin(self.name, "включение плагина с указанными правами", &info)?;
+                    PluginRequest::Enable {
+                        id: id.to_owned(),
+                        grants,
+                    }
+                } else {
+                    let verb = if action == "plugin_disable" {
+                        "отключение плагина"
+                    } else {
+                        "удаление плагина"
+                    };
+                    ensure!(
+                        confirm(self.name, "изолированный профиль", verb, id),
+                        "User denied action"
+                    );
+                    if action == "plugin_disable" {
+                        PluginRequest::Disable { id: id.to_owned() }
+                    } else {
+                        PluginRequest::Remove { id: id.to_owned() }
+                    }
+                }
+            }
+            _ => anyhow::bail!("Unknown plugin command"),
+        };
+        self.check()?;
+        let previous = self.plugins.page_css();
+        self.plugins
+            .apply(request, self.tabs.len())
+            .map_err(anyhow::Error::msg)?;
+        let snapshot = self.plugins.page_css();
+        if previous != snapshot {
+            for tab in &mut self.tabs {
+                tab.css = None;
+                tab.css = crate::plugins::page_css::attach(&tab.view, snapshot.clone());
+            }
+        }
+        Ok(json!({"plugins":self.plugins.views(self.tabs.len())}))
+    }
+
     fn execute(&mut self, r: &Value, action: &str) -> Result<Value> {
         match action {
+            "plugin_validate" | "plugin_list" | "plugin_install" | "plugin_enable"
+            | "plugin_disable" | "plugin_remove" => self.plugin_command(r, action),
             "tabs" => {
                 let tabs: Vec<_> = self
                     .tabs
@@ -672,6 +807,7 @@ pub fn serve(root: &Path, dir: &Path, name: &str) -> Result<()> {
         next_ref: (unsafe { CoCreateGuid()? }.to_u128() as u32) as u64 + 1,
         downloads: Rc::default(),
         context: WebContext::new(Some(dir.join("webview"))),
+        plugins: crate::plugins::Registry::open_with_loading(dir, scope.interact),
         window,
     };
     let rx = pipe::listen(dir)?;

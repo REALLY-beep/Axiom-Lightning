@@ -12,6 +12,7 @@ mod overlay;
 mod plugins;
 mod profile;
 mod security;
+mod theme;
 #[cfg(feature = "network-monitor")]
 mod traffic;
 mod updates;

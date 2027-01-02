@@ -294,7 +294,7 @@ impl Manifest {
     }
 
     fn validate_02(&mut self) -> Result<(), String> {
-        if !valid_permission_sets(&self.permissions) {
+        if !valid_metadata(&self.id, &self.name, &self.version, &self.permissions) {
             return Err("Проверьте идентификатор, имя, версию и разрешения плагина".into());
         }
         if self.commands.len() > MAX_BUTTONS
@@ -377,6 +377,10 @@ impl Manifest {
 
     fn requests(&self, permission: &str) -> bool {
         self.permissions.iter().any(|p| p == permission)
+    }
+
+    pub(super) fn api_version(&self) -> &str {
+        &self.api_version
     }
 
     pub(super) fn page_css(&self) -> &[page_css::Rule] {

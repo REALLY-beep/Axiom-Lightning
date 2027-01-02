@@ -503,7 +503,7 @@ article small, article p, .actions { grid-column: 1 / -1 }
 article p { color: var(--muted); margin: 6px 0 0; user-select: text }
 .actions { flex-wrap: wrap; margin-top: 12px }
 article .actions button:last-child { margin-left: auto }
-#confirm { padding: 22px; width: min(435px, 90vw); overflow-wrap: anywhere }
+#confirm { padding: 22px; width: min(435px, 90vw); max-height: 80vh; overflow: auto; overflow-wrap: anywhere }
 #details { color: var(--muted); margin-top: 4px; white-space: normal }
 #details span { display: block; color: var(--text); margin-top: 18px }
 #permissions { padding-left: 21px; line-height: 1.8 }
@@ -553,3 +553,16 @@ article .actions button:last-child { margin-left: auto }
   .choices + h3 { margin-top: 12px }
 }
 
+
+/* Imported themes use validated colors only. */
+:root[data-custom-theme] button.primary,
+:root[data-custom-theme] #settings .primary {
+  background: var(--signal);
+  color: var(--pulse-ink);
+  border-color: var(--signal);
+}
+:root[data-custom-theme] button.primary:not(:disabled):hover {
+  background: var(--signal);
+  filter: brightness(1.06);
+}
+#themeFile:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

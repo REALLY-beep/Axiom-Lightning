@@ -1,5 +1,5 @@
 #requires -Version 7.2
-param([switch]$Enabled,[switch]$Except,[ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Run='control',[ValidatePattern('^[\w-]{11}$')][string]$Video='aqz-KE-bpKQ',[int]$Seconds=22,[string]$Binary)
+param([switch]$Enabled,[switch]$Except,[ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Run='control',[ValidatePattern('^[\w-]{11}$')][string]$Video='aqz-KE-bpKQ',[int]$Seconds=22,[string]$Binary,[ValidateRange(0,4)][int]$Recommendations=0)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 if(!$Binary){$Binary=Join-Path $root 'target/release/axiom-lightning.exe'}
@@ -23,7 +23,7 @@ function ReadVideoState {
     foreach($kind in 'Slider','Button','Text') {
         $items=$script:window.FindAll($scope,[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::$kind))
         foreach($item in $items){
-            $label=$item.Current.Name
+            $label=[string]$item.Current.Name
             if($kind -eq 'Slider' -or $label -match '^(Play\b|Pause\b|Смотреть\b|Воспроизвести|Пауза|Реклама|Skip Ad|Sponsored|Ad [0-9]|Пропустить|[0-9]{1,2}:[0-9]{2}\b|Sign in to confirm|Войдите, чтобы|Ad blockers|Блокировщики|Отключите блокировщик|Перемотка)'){
                 $v=$null
                 if($item.TryGetCurrentPattern($value,[ref]$v)){$label+=" "+$v.Current.Value}
@@ -198,6 +198,48 @@ try{
             $button=Find -name (@($labels|Where-Object {$_ -match '^(Play|Смотреть|Воспроизвести) \(k\)'})[0]) -kind Button
             if($button){Act $button;$report.manualPlay=$true}
         }
+    }
+    # Optional same-tab navigation through visible YouTube recommendation links.
+    # Failure to expose a link through UI Automation is recorded as unverified.
+    $report.recommendations=@()
+    for($i=1;$i -le $Recommendations;$i++){
+        $before=Address
+        $link=try {
+            Await 'a distinct YouTube watch recommendation' {
+                $condition=[System.Windows.Automation.PropertyCondition]::new(
+                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                    [System.Windows.Automation.ControlType]::Hyperlink)
+                foreach($item in $script:window.FindAll($scope,$condition)){
+                    $url=''
+                    $pattern=$null
+                    if($item.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)){
+                        $url=$pattern.Current.Value
+                    }
+                    if(!$url){
+                        $pattern=$null
+                        if($item.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern,[ref]$pattern)){
+                            $url=$pattern.Current.Value
+                        }
+                    }
+                    if($url -match '^https://(www\.)?youtube\.com/watch\?v=[\w-]{11}' -and
+                       $url -notlike "*v=$Video*" -and $url -ne $before -and $item.Current.Name -and
+                       !$item.Current.IsOffscreen){return $item}
+                }
+            }
+        } catch { $null }
+        if(!$link){$report.recommendation_limit='No distinct accessible visible watch link';break}
+        Act $link
+        $changed=try {Await 'same-tab recommendation navigation' {
+            $address=Address
+            if($address -ne $before -and $address -match '^https://(www\.)?youtube\.com/watch\?v='){$address}
+        }} catch {$null}
+        if(!$changed){$report.recommendation_limit='Click did not produce verified same-tab navigation';break}
+        Start-Sleep -Seconds 7
+        Snapshot "recommendation-$i"
+        $first=Get-BrowserCounters $browser
+        Start-Sleep -Seconds 5
+        $last=Get-BrowserCounters $browser
+        $report.recommendations+=@{address=$changed;controls=@(ReadVideoState);perf=(MeasureInterval $first $last)}
     }
     OpenSettingsTab 'Плагины'
     $cb=Find -id adblockToggle -kind CheckBox

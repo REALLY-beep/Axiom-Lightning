@@ -264,7 +264,14 @@ impl Win {
         self.send(json!({"type":"focus_address"}));
     }
 
-    fn snapshot(&self, layout: Layout, theme: Theme, search: Search, plugins: &Registry) {
+    fn snapshot(
+        &self,
+        layout: Layout,
+        theme: Theme,
+        custom_theme: Option<&crate::theme::ThemePackage>,
+        search: Search,
+        plugins: &Registry,
+    ) {
         if !self.ready {
             return;
         }
@@ -273,7 +280,7 @@ impl Win {
         self.set_title();
         self.send(json!({
             "type":"state","tabs":tabs,"active":self.tabs[self.active].id,
-            "layout":layout,"theme":theme,"search":search,"maximized":self.maximized.get(),
+            "layout":layout,"theme":theme,"customTheme":custom_theme.map(|p| json!({"package":p,"ink":p.accent_ink()})),"search":search,"maximized":self.maximized.get(),
             "plugins":plugins.views(tabs.len()),"networkMonitor":plugins.network_enabled()
         }));
     }
@@ -314,6 +321,7 @@ pub struct Browser {
     engine: Engine,
     layout: Layout,
     theme: Theme,
+    custom_theme: Option<crate::theme::ThemePackage>,
     search: Search,
     plugins: Registry,
     #[cfg(not(feature = "network-monitor"))]
@@ -344,6 +352,7 @@ impl Browser {
             },
             layout: session.layout,
             theme: session.theme,
+            custom_theme: session.custom_theme.clone().filter(|p| p.valid()),
             search: session.search,
             plugins: Registry::open(root),
             #[cfg(not(feature = "network-monitor"))]
@@ -370,6 +379,7 @@ impl Browser {
             updates: self.updater.prefs.clone(),
             layout: self.layout,
             theme: self.theme,
+            custom_theme: self.custom_theme.clone(),
             search: self.search,
             ..Default::default()
         };
@@ -432,7 +442,13 @@ impl Browser {
                         crate::traffic::Subscription::attach(page, m.counters.clone()).ok()
                     });
             }
-            win.snapshot(self.layout, self.theme, self.search, &self.plugins);
+            win.snapshot(
+                self.layout,
+                self.theme,
+                self.custom_theme.as_ref(),
+                self.search,
+                &self.plugins,
+            );
         }
     }
 
@@ -656,6 +672,8 @@ impl Browser {
                     | Command::AgentStatus
                     | Command::AgentStop { .. }
                     | Command::Plugin { .. }
+                    | Command::PluginInfo { .. }
+                    | Command::PluginEnable { .. }
             )
         {
             return Ok(false);
@@ -716,7 +734,13 @@ impl Browser {
                                 self.library.private,
                             )?;
                             win.place(true);
-                            win.snapshot(self.layout, self.theme, self.search, &self.plugins);
+                            win.snapshot(
+                                self.layout,
+                                self.theme,
+                                self.custom_theme.as_ref(),
+                                self.search,
+                                &self.plugins,
+                            );
                         }
                     }
                     _ => {
@@ -759,7 +783,13 @@ impl Browser {
                 win.ready = true;
                 win.window.set_visible(true);
                 let _ = win.ui.focus();
-                win.snapshot(self.layout, self.theme, self.search, &self.plugins);
+                win.snapshot(
+                    self.layout,
+                    self.theme,
+                    self.custom_theme.as_ref(),
+                    self.search,
+                    &self.plugins,
+                );
                 for tab in &win.tabs {
                     if let Some(data) = &tab.favicon {
                         win.send(json!({"type":"favicon","id":tab.id,"data":data}));
@@ -1013,7 +1043,31 @@ impl Browser {
                 let _ = win.window.drag_window();
                 return Ok(false);
             }
-            Command::Appearance { layout, theme } => {
+            Command::CustomTheme { package } => {
+                if package.is_null() {
+                    self.custom_theme = None;
+                    all = true;
+                } else if let Ok(p) = serde_json::from_value::<crate::theme::ThemePackage>(package)
+                    && p.valid()
+                {
+                    self.theme = match p.base {
+                        crate::theme::Base::Dark => Theme::Dark,
+                        crate::theme::Base::Light => Theme::Light,
+                    };
+                    self.custom_theme = Some(p);
+                    all = true;
+                } else {
+                    notice = Some("Тема отклонена. Проверьте формат, цвета и контраст.".into());
+                }
+            }
+            Command::Appearance {
+                layout,
+                theme,
+                reset_custom,
+            } => {
+                if reset_custom || theme != self.theme {
+                    self.custom_theme = None;
+                }
                 self.layout = layout;
                 self.theme = theme;
                 all = true;
@@ -1026,7 +1080,27 @@ impl Browser {
                 self.search.style = style;
                 all = true;
             }
+            Command::PluginInfo { id } => {
+                let result = self.plugins.manifest_info(&id);
+                match result {
+                    Ok(info) => win.send(json!({"type":"plugin_info","id":id,"info":info})),
+                    Err(error) => win.send(json!({"type":"plugin_info","id":id,"error":error})),
+                }
+                return Ok(false);
+            }
+            Command::PluginEnable { id, grants, sha256 } => {
+                let result = self
+                    .plugins
+                    .enable_reviewed(id, grants, &sha256, win.tabs.len());
+                refresh_page_css = result.is_ok();
+                notice = result.err();
+                all = true;
+            }
             Command::Plugin { request } => {
+                if matches!(request, crate::plugins::PluginRequest::Enable { .. }) {
+                    win.notice("Для включения подтвердите разрешения плагина.");
+                    return Ok(false);
+                }
                 let result = self.plugins.apply(request, win.tabs.len());
                 // Only state-changing requests return Ok(None); invoke returns
                 // the command text and cannot alter loaded plugins.
@@ -1055,10 +1129,22 @@ impl Browser {
             win.send(json!({"type":"selected","tab":win.tabs[win.active].summary()}));
         } else if all {
             for other in &self.wins {
-                other.snapshot(self.layout, self.theme, self.search, &self.plugins);
+                other.snapshot(
+                    self.layout,
+                    self.theme,
+                    self.custom_theme.as_ref(),
+                    self.search,
+                    &self.plugins,
+                );
             }
         } else {
-            win.snapshot(self.layout, self.theme, self.search, &self.plugins);
+            win.snapshot(
+                self.layout,
+                self.theme,
+                self.custom_theme.as_ref(),
+                self.search,
+                &self.plugins,
+            );
         }
         if let Some(text) = notice {
             self.wins[index].notice(&text);

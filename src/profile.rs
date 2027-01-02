@@ -224,6 +224,12 @@ pub struct SavedWindow {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
+    #[serde(
+        default,
+        deserialize_with = "crate::theme::read_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub custom_theme: Option<crate::theme::ThemePackage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network_monitor: Option<bool>,
     pub layout: Layout,
